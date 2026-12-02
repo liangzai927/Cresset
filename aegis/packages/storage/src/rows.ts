@@ -24,3 +24,19 @@ export function runStmt(stmt: StatementSync, ...params: unknown[]): { changes: n
   const res = stmt.run(...(params as never[]));
   return { changes: Number(res.changes) };
 }
+
+/**
+ * 解析 TEXT 列里的 JSON。
+ *
+ * 为什么要包一层：直接 `JSON.parse` 抛出的 `SyntaxError` 不带列名，
+ * 等它穿过 DAO 到达日志时已经无法判断是哪张表、哪一列损坏。
+ * 这里补上列名再把原始错误挂到消息里，读取失败仍然抛错（不静默降级）。
+ */
+export function parseJsonColumn(text: string, column: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(`数据库列 ${column} 不是合法 JSON：${detail}`);
+  }
+}

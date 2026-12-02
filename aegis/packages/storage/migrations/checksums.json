@@ -30,6 +30,12 @@
       "name": "knowledge_base",
       "file": "0005_knowledge_base.sql",
       "checksum": "d51182311fa01db79365a4988dcb20d4ddf4a33d348e67bf198339e1db76e08d"
+    },
+    {
+      "id": 6,
+      "name": "workforce_core",
+      "file": "0006_workforce_core.sql",
+      "checksum": "9ff80054d6e8e855cdd9665174b0510081c91a70a3186f4066b39c2d27fe1527"
     }
   ]
 }

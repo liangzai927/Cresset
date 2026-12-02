@@ -459,7 +459,7 @@ budget.summary
 
 | 阶段 | 内容 |
 | --- | --- |
-| A | 迁移 + role/employee/work_item 表 |
+| A | 迁移 + role/employee/work_item 表（✅ 2026-12-02：`0006_workforce_core.sql` + 三个 DAO） |
 | B | WorkforceService / 状态机 |
 | C | WorkspaceService / ToolBroker |
 | D | ExecutionLoop + 验证 + 预算 |

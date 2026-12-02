@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VirtualClock } from "@aegis/clock";
+import { MIGRATIONS } from "@aegis/storage";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { IpcClient, readHandshakeFile } from "../ipc/client.js";
 import { AlreadyRunningError, DAEMON_VERSION, type RunningDaemon, runDaemon } from "./run-daemon.js";
@@ -44,7 +45,7 @@ describe("启动序列（详细设计 §3）", () => {
     expect(existsSync(running.paths.dbFile)).toBe(true);
     expect(existsSync(running.paths.handshakeFile)).toBe(true);
     expect(existsSync(running.paths.readyFile)).toBe(true);
-    expect(running.startup.appliedMigrations).toEqual([1, 2, 3, 4, 5]);
+    expect(running.startup.appliedMigrations).toEqual(MIGRATIONS.map((m) => m.id));
   });
 
   it("握手文件权限为 0600（token 不可被其他用户读取）", async () => {
@@ -327,12 +328,12 @@ describe("IPC 端到端（详细设计 §7，含 R0 S6 的 C-4 约束）", () =>
 });
 
 describe("数据库状态（R1 交付面）", () => {
-  it("迁移表记录了 2 个迁移且 checksum 完整", async () => {
+  it("迁移表记录了全部迁移且 checksum 完整", async () => {
     running = await runDaemon({ dataDir: dir, ...FAST });
     const rows = running.db
       .prepare("SELECT id, name, checksum FROM schema_migration ORDER BY id")
       .all() as Array<{ id: number; name: string; checksum: string }>;
-    expect(rows.map((r) => r.id)).toEqual([1, 2, 3, 4, 5]);
+    expect(rows.map((r) => r.id)).toEqual(MIGRATIONS.map((m) => m.id));
     expect(rows.every((r) => r.checksum.length === 64)).toBe(true);
   });
 

@@ -60,6 +60,32 @@
 
 ## 记录（新的在最上面）
 
+### 2026-12-02 · M4a 阶段 A：员工层三张基础表
+**里程碑**：M4a
+**改了什么**：
+- 新增迁移 `0006_workforce_core.sql`：`role` / `employee` / `work_item` 三表，
+  含岗位名唯一、工作区唯一、员工状态与任务状态 CHECK、外键删除行为与看板索引；
+- `@aegis/contracts` 新增 `RoleSchema` / `EmployeeSchema` / `WorkItemSchema`、
+  `BudgetLimitsSchema`、`EmployeeStatusSchema` / `WorkItemStateSchema` / `WorkItemPrioritySchema`；
+  清单与预算 JSON 在 DAO 读出口统一经 Zod 解码；
+- 新增 `RoleDao` / `EmployeeDao` / `WorkItemDao`：创建、按 id/名称/工作区查询、
+  过滤列表、部分更新；岗位更新自动递增 version；员工状态与任务内容分开更新；
+- `rows.ts` 增加 `parseJsonColumn`，JSON 列损坏时错误信息带列名；
+- 新增 `packages/storage/src/workforce.test.ts`，20 个用例覆盖默认值、唯一约束、
+  外键、CHECK、版本自增、虚拟时钟与列表过滤。
+**为什么**：按《M4a详细设计》§15 只落地阶段 A 的数据模型，权限、执行步骤、预算流水、
+审批等表留到后续阶段，避免提前实现（开发顺序铁律）。
+任务创建固定为 `draft`、员工创建固定为 `idle`：状态迁移留给阶段 B 的
+WorkforceService 实现，避免 DAO 与 Service 两份状态真相源。
+`work_item` 的 `started_at` / `finished_at` / `last_error` 本阶段只建列，不提供写入路径。
+**验证**：`pnpm exec tsc -p tsconfig.dev.json --noEmit` 通过；
+`vitest run packages/storage/src/workforce.test.ts` 20/20 通过；
+`pnpm verify` 全绿（459 通过 / 9 跳过；其中新增 20 例）。
+**踩到的坑**：`workspace_root` 的绝对路径校验不在契约层做（renderer 不应依赖 `node:path`），
+阶段 C 的 WorkspaceService 创建目录时统一 realpath 校验；DAO 只用唯一索引兜底。
+**留给下次**：阶段 B 实现 WorkforceService 与合法状态迁移；再决定 `work_item` 生命周期
+字段的写入 API（避免本阶段提前定义状态语义）。
+
 ### 2026-10-26 · M3 缩短验收通过
 **里程碑**：M3 → M4a
 **改了什么**：

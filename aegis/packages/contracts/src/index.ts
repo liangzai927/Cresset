@@ -156,3 +156,138 @@ export type DataClass = z.infer<typeof DataClassSchema>;
  * 过度脱敏只是体验问题，漏脱敏是事故（PRD FR-S1）。
  */
 export const DEFAULT_DATA_CLASS: DataClass = "L2";
+
+// ─── M4a 员工层：岗位 / 员工 / 任务（《M4a详细设计》§5）─────────────────
+
+/**
+ * 岗位里的文本清单（职责、禁止事项、交付物标准）。
+ *
+ * 单条上限 500 字、清单最多 100 条：这些内容会进入提示词，必须有界；
+ * 无界输入会同时放大 token 成本与提示词注入面。
+ */
+const RoleTextListSchema = z.array(z.string().min(1).max(500)).max(100);
+
+/** 岗位契约：一个可复用的角色定义（职责 + 禁止事项 + 默认工具/DoD） */
+export const RoleSchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1).max(100),
+    description: z.string().max(2_000).default(""),
+    /** 正向职责清单：做什么 */
+    scope: RoleTextListSchema.default([]),
+    /** 禁止事项清单：明确不能做什么；只写"能做什么"的岗位等于没有边界 */
+    prohibited: RoleTextListSchema.default([]),
+    /** 默认允许的工具名（具体白名单在员工权限表里再细化） */
+    defaultTools: z.array(z.string().min(1).max(100)).max(100).default([]),
+    /** 默认交付物标准（可机械验证的命令/检查项） */
+    defaultDod: RoleTextListSchema.default([]),
+    /** 岗位定义版本号：修改提示词/职责时递增，供 UI 回滚（PRD FR-G3） */
+    version: z.number().int().positive().default(1),
+    createdAt: z.number().int().nonnegative(),
+    updatedAt: z.number().int().nonnegative(),
+  })
+  .strict();
+export type Role = z.infer<typeof RoleSchema>;
+
+/**
+ * 员工状态。
+ *
+ * M4a 同一员工同时只运行一个任务；`paused` 是用户主动暂停，
+ * `error` 需要人工介入，不能自动当作 idle 重新领取任务。
+ */
+export const EmployeeStatusSchema = z.enum(["idle", "running", "paused", "error"]);
+export type EmployeeStatus = z.infer<typeof EmployeeStatusSchema>;
+
+/**
+ * 预算上限（token / 美元 / 秒 / 工具调用次数）。
+ *
+ * `null` 表示该维度不设限。任务级 `budget` 复用同一结构，
+ * 其中 `null` 表示"不覆盖员工级上限"（继承语义，见《M4a详细设计》§11）。
+ */
+export const BudgetLimitsSchema = z
+  .object({
+    maxTokens: z.number().int().positive().nullable().default(null),
+    maxCostUsd: z.number().nonnegative().nullable().default(null),
+    maxDurationS: z.number().int().positive().nullable().default(null),
+    maxToolCalls: z.number().int().positive().nullable().default(null),
+  })
+  .strict();
+export type BudgetLimits = z.infer<typeof BudgetLimitsSchema>;
+
+/** 员工契约：绑定一个岗位的 Agent 实例，拥有独立工作区、模型与预算 */
+export const EmployeeSchema = z
+  .object({
+    id: z.string().min(1),
+    roleId: z.string().min(1),
+    name: z.string().min(1).max(100),
+    status: EmployeeStatusSchema.default("idle"),
+    /** 工作区绝对路径；全局唯一，保证员工之间不共享目录（PRD FR-G6） */
+    workspaceRoot: z.string().min(1).max(4_096),
+    /** 模型档位/标识；M4a 只记录，具体路由在员工执行阶段解析 */
+    model: z.string().min(1).max(100).default("default"),
+    /** 允许外发的数据上限；默认 L2，实际外发仍受脱敏网关约束 */
+    dataClass: DataClassSchema.default("L2"),
+    budget: BudgetLimitsSchema.default({
+      maxTokens: null,
+      maxCostUsd: null,
+      maxDurationS: null,
+      maxToolCalls: null,
+    }),
+    createdAt: z.number().int().nonnegative(),
+    updatedAt: z.number().int().nonnegative(),
+  })
+  .strict();
+export type Employee = z.infer<typeof EmployeeSchema>;
+
+/**
+ * 任务状态机（《M4a详细设计》§5.4）。
+ *
+ * 状态迁移规则不放在契约里：它需要与并发控制、审批门一起实现（阶段 B），
+ * 契约只保证"库里不会出现非法状态值"。
+ */
+export const WorkItemStateSchema = z.enum([
+  "draft",
+  "queued",
+  "running",
+  "verifying",
+  "needs_approval",
+  "done",
+  "failed",
+  "cancelled",
+]);
+export type WorkItemState = z.infer<typeof WorkItemStateSchema>;
+
+/** 任务优先级：高优先级可优先领取，但不改变并发上限 */
+export const WorkItemPrioritySchema = z.enum(["low", "normal", "high"]);
+export type WorkItemPriority = z.infer<typeof WorkItemPrioritySchema>;
+
+/** 工作项契约：派给某个员工的一项具体任务 */
+export const WorkItemSchema = z
+  .object({
+    id: z.string().min(1),
+    employeeId: z.string().min(1),
+    title: z.string().min(1).max(200),
+    /** 任务说明/上下文；限制 20KB，避免把整份文档塞进单条任务 */
+    brief: z.string().max(20_000).default(""),
+    state: WorkItemStateSchema.default("draft"),
+    priority: WorkItemPrioritySchema.default("normal"),
+    /** 本任务的验收标准（可机械验证的检查项） */
+    dod: RoleTextListSchema.default([]),
+    /** 任务级预算覆盖；各维度为 null 时继承员工预算 */
+    budget: BudgetLimitsSchema.default({
+      maxTokens: null,
+      maxCostUsd: null,
+      maxDurationS: null,
+      maxToolCalls: null,
+    }),
+    createdAt: z.number().int().nonnegative(),
+    /** 首次进入 running 的时间；未开始为 null */
+    startedAt: z.number().int().nonnegative().nullable().default(null),
+    /** 进入 done/failed/cancelled 的时间；未结束为 null */
+    finishedAt: z.number().int().nonnegative().nullable().default(null),
+    /** 最近一次失败原因；成功后清空 */
+    lastError: z.string().max(4_000).nullable().default(null),
+    updatedAt: z.number().int().nonnegative(),
+  })
+  .strict();
+export type WorkItem = z.infer<typeof WorkItemSchema>;
