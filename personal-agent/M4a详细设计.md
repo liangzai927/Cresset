@@ -233,6 +233,17 @@ queued/running → cancelled
 - `done` 必须有 verification passed
 - `failed` 必须有 last_error + 证据
 
+> 实现说明（2026-12-03，阶段 B）：
+> - 契约枚举里没有独立的 `rejected` 状态，审批拒绝统一进入 `failed`，
+>   由阶段 F 的审批服务写入 `last_error` 与审批证据；因此 `needs_approval`
+>   的出边是 `running / failed / cancelled`。
+> - 阶段 B 不允许员工 `running → paused` / `running → error`：还没有暂停或
+>   终止执行中任务的能力，先改员工状态会造成“员工已暂停、任务仍 running”。
+>   执行器要标记错误，必须先把任务落到 `failed`（员工随之回到 `idle`），
+>   再走 `idle → error`。
+> - `failed → queued` 的重试留给阶段 F，避免阶段 B 提前开一个会清空
+>   `last_error`、丢失失败证据的口子。
+
 ### 6.2 employee
 
 ```text
@@ -460,7 +471,7 @@ budget.summary
 | 阶段 | 内容 |
 | --- | --- |
 | A | 迁移 + role/employee/work_item 表（✅ 2026-12-02：`0006_workforce_core.sql` + 三个 DAO） |
-| B | WorkforceService / 状态机 |
+| B | WorkforceService / 状态机（✅ 2026-12-03：`workforce-state.ts` + `workforce-service.ts`，26 例测试；阶段 B 将 WorkItemService 的生命周期方法合并进 WorkforceService，保证领取时员工/任务两条 CAS 在同一事务） |
 | C | WorkspaceService / ToolBroker |
 | D | ExecutionLoop + 验证 + 预算 |
 | E | IPC / UI |

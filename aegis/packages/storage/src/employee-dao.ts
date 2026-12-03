@@ -208,10 +208,11 @@ export class EmployeeDao {
   }
 
   /**
-   * 写入员工状态与更新时间。
+   * 写入员工状态与更新时间（无条件）。
    *
    * 只做持久化，**不校验状态迁移是否合法**：允许从 running 直接到 idle 之类
    * 的规则属于阶段 B 的 WorkforceService；在 DAO 里重复一份只会产生两个真相源。
+   * 需要防止并发覆盖时用 `transitionStatus`。
    */
   setStatus(id: string, status: Employee["status"]): boolean {
     const parsed = EmployeeStatusSchema.parse(status);
@@ -219,5 +220,20 @@ export class EmployeeDao {
       .prepare("UPDATE employee SET status = ?, updated_at = ? WHERE id = ?")
       .run(parsed, this.#now(), id);
     return Number(res.changes) > 0;
+  }
+
+  /**
+   * 带前置状态的条件更新（compare-and-set）。
+   *
+   * 用于"只有 idle 员工才能被任务领取"这类并发裁决：数据库当前状态不等于
+   * `from` 时返回 null，调用方据此判定冲突，避免两个任务同时把员工置为 running。
+   */
+  transitionStatus(id: string, from: Employee["status"], to: Employee["status"]): Employee | null {
+    const expected = EmployeeStatusSchema.parse(from);
+    const next = EmployeeStatusSchema.parse(to);
+    const res = this.#db
+      .prepare("UPDATE employee SET status = ?, updated_at = ? WHERE id = ? AND status = ?")
+      .run(next, this.#now(), id, expected);
+    return Number(res.changes) > 0 ? this.getById(id) : null;
   }
 }

@@ -11,7 +11,13 @@
  *   - `employee_id` 外键 ON DELETE CASCADE：员工被删除时任务历史一并清理。
  */
 import { randomUUID } from "node:crypto";
-import { BudgetLimitsSchema, type WorkItem, WorkItemPrioritySchema, WorkItemSchema } from "@aegis/contracts";
+import {
+  BudgetLimitsSchema,
+  type WorkItem,
+  WorkItemPrioritySchema,
+  WorkItemSchema,
+  WorkItemStateSchema,
+} from "@aegis/contracts";
 import { z } from "zod";
 import type { Db } from "./db.js";
 import { parseJsonColumn, rowOf, rowsOf } from "./rows.js";
@@ -44,6 +50,20 @@ export const UpdateWorkItemPatchSchema = z
 
 /** 工作项内容部分更新的入参 */
 export type UpdateWorkItemPatch = z.input<typeof UpdateWorkItemPatchSchema>;
+
+/**
+ * 工作项状态迁移时允许一并写入的生命周期字段。
+ *
+ * 只包含由状态机维护的列，工作项内容仍走 `update`，两条写入路径互不覆盖。
+ */
+export interface WorkItemLifecyclePatch {
+  /** 首次进入 running 的时间；重试时由状态机决定是否清空 */
+  startedAt?: number | null;
+  /** 进入终态（done/failed/cancelled）的时间 */
+  finishedAt?: number | null;
+  /** 失败摘要；进入 failed 时必须非空，清空用 null */
+  lastError?: string | null;
+}
 
 /** 工作项列表过滤条件 */
 export interface ListWorkItemsFilter {
@@ -165,6 +185,44 @@ export class WorkItemDao {
       ...args,
     );
     return rows.map(fromRow);
+  }
+
+  /**
+   * 带前置状态的条件更新（compare-and-set）。
+   *
+   * 只在数据库当前状态仍等于 `from` 时写入 `to` 与生命周期字段：
+   * 返回 null 表示状态已被其他操作改变，调用方必须按冲突处理，不能当成成功。
+   * 合法迁移规则不在这里判断（属于 WorkforceService），DAO 只保证写入原子。
+   */
+  transitionState(
+    id: string,
+    from: WorkItem["state"],
+    to: WorkItem["state"],
+    patch: WorkItemLifecyclePatch = {},
+  ): WorkItem | null {
+    const expected = WorkItemStateSchema.parse(from);
+    const next = WorkItemStateSchema.parse(to);
+
+    const sets: string[] = ["state = ?", "updated_at = ?"];
+    const args: Array<string | number | null> = [next, this.#now()];
+    if (patch.startedAt !== undefined) {
+      sets.push("started_at = ?");
+      args.push(patch.startedAt);
+    }
+    if (patch.finishedAt !== undefined) {
+      sets.push("finished_at = ?");
+      args.push(patch.finishedAt);
+    }
+    if (patch.lastError !== undefined) {
+      sets.push("last_error = ?");
+      args.push(patch.lastError);
+    }
+    args.push(id, expected);
+
+    const res = this.#db
+      .prepare(`UPDATE work_item SET ${sets.join(", ")} WHERE id = ? AND state = ?`)
+      .run(...args);
+    return Number(res.changes) > 0 ? this.getById(id) : null;
   }
 
   /** 部分更新工作项内容；工作项不存在返回 null */

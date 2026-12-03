@@ -20,13 +20,13 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 阶段 | **R4 进行中**（自启/崩溃自恢复/ad-hoc 打包/备份导出已完成），剩余正式签名与公证 |
+| 阶段 | **M4a 进行中**：阶段 A（员工层三表）＋ 阶段 B（WorkforceService / 状态机）完成；阶段 C–F 待做 |
 | 版本 | daemon `0.2.0-r2` ／ 桌面 `0.3.0-r3` |
-| 校验 | `pnpm verify` 全绿（329 测试）＋ `pnpm verify:desktop` 11/11 ＋ `pnpm package:verify` 通过 |
+| 校验 | `pnpm verify` 全绿（485 通过 / 9 跳过，42 个测试文件）；`pnpm verify:desktop` 11/11 为 2026-12-02 基线（本阶段未改桌面） |
 | 启动 | `pnpm dev`（智能增量构建后启动；打包产物为 `dist/Aegis.app`） |
 | 数据目录 | `~/Library/Application Support/Aegis`（含 `desktop.log`） |
-| 已实现 | 提醒创建/重复规则/到点投递/补偿/免打扰/历史/托盘/自启/首次向导/崩溃自恢复/启动看门狗/打包（ad-hoc）/备份导出 |
-| **未实现** | 系统通知（macOS 拒绝未签名应用，用窗口提醒兜底）、正式签名/公证/DMG、监测器(M2)、LLM+知识库(M3)、员工层(M4) |
+| 已实现 | 提醒创建/重复规则/到点投递/补偿/免打扰/历史/托盘/自启/首次向导/崩溃自恢复/启动看门狗/打包（ad-hoc）/备份导出；M4a 员工层三表与状态机 |
+| **未实现** | 系统通知（macOS 拒绝未签名应用，用窗口提醒兜底）、正式签名/公证/DMG、监测器(M2)、LLM+知识库(M3)、M4a 阶段 C–F（工作区/工具/执行循环/验证/预算/IPC/审批） |
 | 已知坑 | 见 README 的 F1–F27 与 C-1–C-11 |
 
 ### 接手时先看这三处
@@ -59,6 +59,51 @@
 ---
 
 ## 记录（新的在最上面）
+
+### 2026-12-03 · M4a 阶段 B：员工层状态机与 WorkforceService
+**里程碑**：M4a
+**改了什么**：
+- 新增 `apps/daemon/src/bootstrap/workforce-state.ts`：员工与工作项的合法迁移表
+  `EMPLOYEE_TRANSITIONS` / `WORK_ITEM_TRANSITIONS`，以及 `canTransitionEmployee` /
+  `canTransitionWorkItem`，作为状态语义的唯一真相源；
+- 新增 `apps/daemon/src/bootstrap/workforce-service.ts`：岗位/员工/工作项的统一业务入口。
+  `WorkforceError` 带稳定 `code`（ROLE_NOT_FOUND / ROLE_NAME_CONFLICT /
+  EMPLOYEE_NOT_FOUND / EMPLOYEE_WORKSPACE_CONFLICT / WORK_ITEM_NOT_FOUND /
+  INVALID_TRANSITION / EMPLOYEE_BUSY / CONFLICT / INVALID_INPUT）；
+  工作项支持 `queueWorkItem` / `startWorkItem` / `cancelWorkItem` / `failWorkItem`，
+  员工支持 `pauseEmployee` / `resumeEmployee` / `markEmployeeError` / `recoverEmployee`；
+- `startWorkItem` 在同一事务里完成：确认 queued、员工 idle 且无其他 running 任务、
+  员工 CAS idle→running、工作项 CAS queued→running 并写 `started_at`；任一步失败整体回滚；
+- `WorkItemDao` 新增 `transitionState(id, from, to, patch)`，`EmployeeDao` 新增
+  `transitionStatus(id, from, to)`：只在数据库当前状态等于前置状态时写入，
+  `changes=0` 返回 null，供服务层按冲突处理；
+- 新增 `apps/daemon/src/bootstrap/workforce-service.test.ts`，26 个用例覆盖创建预检、
+  入队/领取/取消/失败、非法迁移、脏数据回滚、失败原因边界、员工暂停/恢复/error 与状态表断言；
+- 同步更新 `README.md`、`AGENTS.md` 的 M4a 进度与设计文档 §6/§15。
+**为什么**：
+- 阶段 B 只做业务层与状态机，不建表、不接 IPC/执行循环；阶段 C 起才做工作区、工具代理、
+  验证、预算与审批，避免提前实现；
+- 阶段 B 把 `WorkItemService` 的生命周期方法并入 `WorkforceService`：领取必须把
+  “员工 idle→running”与“任务 queued→running”两条 CAS 放在同一事务，拆成两个服务会
+  引入跨服务事务；等阶段 D 的 ExecutionLoop 落地后，若职责继续膨胀再按 §4 拆分；
+- 员工 `running` 不能直接 `paused` / `error`：阶段 B 还没有暂停或终止执行中任务的能力，
+  先改员工状态会造成“员工已暂停、任务仍 running”；执行器要标记错误，必须先把任务
+  落到 `failed`（员工回到 idle），再走 `idle → error`；
+- 设计稿的 `needs_approval → rejected` 在契约枚举里没有对应状态，统一进入 `failed`，
+  由阶段 F 的审批服务写 `last_error` 与审批证据；
+- `done` 不提供公开入口：`verification` 表要到阶段 D 才有，阶段 B 不能提供绕过
+  “必须验证通过”的路径；`failed → queued` 的重试也留给阶段 F，避免清空失败证据。
+**验证**：`pnpm exec tsc -p tsconfig.dev.json --noEmit` 通过；
+`vitest run apps/daemon/src/bootstrap/workforce-service.test.ts` 26/26 通过；
+`pnpm verify` 全绿：42 个测试文件，485 通过 / 9 跳过（494）；Biome 无 error。
+**踩到的坑**：第一次 `pnpm verify` 在 `lint` 阶段失败，原因是 `employee-dao.ts` 的方法签名
+与 `workforce-*.ts` 的换行不符合 Biome 格式（不是逻辑失败）；`biome check --write`
+后重跑通过。新增测试文件后，daemon 原有的迁移数量断言不需要再改（阶段 A 已改成读
+`MIGRATIONS`），但以后新增迁移仍要留意 `run-daemon.test.ts` 是否还有硬编码。
+**留给下次**：阶段 C 实现 WorkspaceService（目录创建、realpath 逃逸校验）与 ToolBroker
+（工具白名单、路径隔离、10 分钟超时、200KB 输出上限）；届时决定 `work_item` 的
+`started_at` / `finished_at` / `last_error` 是否需要更多写入入口（当前只由
+`transitionState` 维护）。
 
 ### 2026-12-02 · M4a 阶段 A：员工层三张基础表
 **里程碑**：M4a
