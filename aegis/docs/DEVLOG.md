@@ -20,13 +20,13 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 阶段 | **M4a 进行中**：阶段 A（员工层三表）＋ 阶段 B（WorkforceService / 状态机）完成；阶段 C–F 待做 |
+| 阶段 | **M4a 进行中**：阶段 A（员工层三表）、阶段 B（WorkforceService / 状态机）与阶段 C（工作区 / 工具代理）完成；阶段 D–F 待做 |
 | 版本 | daemon `0.2.0-r2` ／ 桌面 `0.3.0-r3` |
-| 校验 | `pnpm verify` 全绿（485 通过 / 9 跳过，42 个测试文件）；`pnpm verify:desktop` 11/11 为 2026-12-02 基线（本阶段未改桌面） |
+| 校验 | `pnpm verify` 全绿（523 通过 / 9 跳过，44 个测试文件）；`pnpm verify:desktop` 11/11 为 2026-12-02 基线（本阶段未改桌面） |
 | 启动 | `pnpm dev`（智能增量构建后启动；打包产物为 `dist/Aegis.app`） |
 | 数据目录 | `~/Library/Application Support/Aegis`（含 `desktop.log`） |
-| 已实现 | 提醒创建/重复规则/到点投递/补偿/免打扰/历史/托盘/自启/首次向导/崩溃自恢复/启动看门狗/打包（ad-hoc）/备份导出；M4a 员工层三表与状态机 |
-| **未实现** | 系统通知（macOS 拒绝未签名应用，用窗口提醒兜底）、正式签名/公证/DMG、监测器(M2)、LLM+知识库(M3)、M4a 阶段 C–F（工作区/工具/执行循环/验证/预算/IPC/审批） |
+| 已实现 | 提醒创建/重复规则/到点投递/补偿/免打扰/历史/托盘/自启/首次向导/崩溃自恢复/启动看门狗/打包（ad-hoc）/备份导出；M4a 员工层三表、状态机、工作区 realpath 隔离与 ToolBroker |
+| **未实现** | 系统通知（macOS 拒绝未签名应用，用窗口提醒兜底）、正式签名/公证/DMG、监测器(M2)、LLM+知识库(M3)、M4a 阶段 D–F（执行循环/验证/预算/IPC/审批） |
 | 已知坑 | 见 README 的 F1–F27 与 C-1–C-11 |
 
 ### 接手时先看这三处
@@ -59,6 +59,66 @@
 ---
 
 ## 记录（新的在最上面）
+
+### 2026-12-04 · M4a 阶段 C：工作区隔离与 ToolBroker
+**里程碑**：M4a
+**改了什么**：
+- 新增 `apps/daemon/src/bootstrap/workspace-service.ts`：
+  - `pathFor(employeeId)` 只接受字母/数字/下划线/连字符，拒绝路径分隔符；
+  - `ensureWorkspace(employeeId)` 以 0700 创建 `<dataDir>/employees/<id>/workspace`，
+    员工目录或工作区目录是 symlink、或 realpath 不等于约定路径时拒绝；
+  - `resolveWorkspace(workspaceRoot)` 校验根目录必须真实位于 `<dataDir>/employees/` 下；
+  - `resolveRead` / `resolveWrite` 先做词法边界检查，再对目标（读取）或父目录与已存在目标
+    （写入）做 `realpath`，拒绝 `..`、绝对路径、NUL 与 symlink 逃逸；
+  - `readPrefix` 按字节上限读取文件前缀，供工具层截断输出。
+- 新增 `apps/daemon/src/bootstrap/tool-broker.ts`：登记 `fs.read` / `fs.list` / `fs.search` /
+  `fs.write` / `cmd.run` / `git.status` / `git.diff` / `git.log`；
+  - 每次调用依次检查：工具存在 → `allowedTools` 权限（空集合 fail closed）→ Zod 参数
+    → 工作区路径 → 写文件审批 → 执行；
+  - 文件工具全部经 `WorkspaceService`，`fs.search` 跳过 `.git` / `node_modules` / `.tmp`
+    与 symlink，读取上限 1MB/文件；
+  - 命令只按调用方提供的白名单执行，`spawn(..., shell:false)`、固定 cwd、最小环境变量
+    （PATH/HOME/LANG/LC_ALL/TMPDIR），不接受模型传入任意参数；
+  - 默认超时 10 分钟、输出上限 200KB；超时或输出超限立即 SIGKILL，并返回
+    `TIMEOUT` / `OUTPUT_LIMIT`；非零退出码返回 `COMMAND_FAILED` 与 stdout/stderr；
+  - `fs.write` 通过注入的 `approval` 回调审批；没有回调时返回 `needs_approval`，
+    回调拒绝返回 `APPROVAL_DENIED`，绝不默认放行；审批请求只带工作区相对路径；
+  - 所有失败返回 `ToolResult`（含 `outcome` / `error.code` / `durationMs`），不向调用方抛错。
+- 新增 `apps/daemon/src/bootstrap/workspace-service.test.ts`（17 例）与
+  `apps/daemon/src/bootstrap/tool-broker.test.ts`（21 例），覆盖目录创建、员工 id、
+  `..`/绝对路径/symlink 逃逸、员工根目录 symlink、写父目录、文本/二进制读取、审批通过/拒绝/缺失、
+  命令白名单、超时、输出上限（含目录输出）、非零退出码、参数多余与 Git 固定参数。
+**为什么**：
+- 阶段 C 只做工作区与工具代理，不建 `tool_call` / `verification` 表、不接执行循环、
+  预算与持久化审批；这些分别是阶段 D/F 的职责，提前落表会让状态没有唯一写入方；
+- 权限用构造参数 `allowedTools` 注入而不是本阶段新建 `employee_permission` 表：
+  阶段 C 还没有员工上下文装配入口，硬造一张没有写入方的表只会留下半启用状态；
+  阶段 E 接 IPC 时从岗位默认工具/员工权限解析出该集合；
+- 写文件审批只留回调，是因为阶段 F 才有 `approval` 表与持久化决议；阶段 C 若直接
+  放行会让“写文件需审批”的安全门在后续阶段之前失效；
+- 命令采用“白名单键 + 固定参数”而不是拼接字符串，配合 `shell:false`，从根上消除
+  shell 注入；环境变量做最小化，避免把进程里的凭据带给员工命令；
+- 写入要求父目录已存在：既避免工具隐式创建目录，也让 `realpath` 在写入前有确定的
+  检查对象；需要新建目录的能力留给后续需要时显式增加并走审批。
+**验证**：
+- `pnpm exec tsc -p tsconfig.dev.json --noEmit` 通过；
+- `vitest run apps/daemon/src/bootstrap/workspace-service.test.ts apps/daemon/src/bootstrap/tool-broker.test.ts`
+  38/38 通过；
+- `pnpm verify` 全绿：44 个测试文件，523 通过 / 9 跳过（532）；`pnpm comments` 通过
+  （133 文件，注释占比 15.2%）；Biome 无 error。
+**踩到的坑**：
+- `resolveWrite` 最初用 `isNotFound(err)` 判断“目标文件尚不存在”，但 `#realpath` 已把
+  ENOENT 包装成 `WorkspaceError(NOT_FOUND)`，导致新建文件永远失败；改为判断
+  `err instanceof WorkspaceError && err.code === "NOT_FOUND"`；
+- macOS 的 `tmpdir()` 返回 `/var/...`，`realpath` 后是 `/private/var/...`，测试里比较
+  路径必须用 `realpathSync(dataDir)`，不能直接拼原始临时目录；
+- `ensureWorkspace` 若先 `mkdir` 再检查 symlink，会在工作区外留下目录；已改为先
+  `lstat` 员工目录、再创建 workspace，测试断言外部没有产生 `workspace`。
+**留给下次**：阶段 D 实现 ExecutionLoop、`work_step` / `tool_call` / `verification` /
+`budget_ledger` 表与 DoD 验证；调用 ToolBroker 后把 `ToolResult` 落 `tool_call` 并计入预算。
+阶段 F 把 `ToolApproval` 回调接到持久化审批；阶段 E 从岗位/员工权限解析 `allowedTools`。
+M4a 仍不做容器，realpath 检查存在 TOCTOU 窗口（检查与打开之间 symlink 可被替换），
+这是设计稿接受的边界；若未来要更强隔离，需改为 `openat`/沙箱。
 
 ### 2026-12-03 · M4a 阶段 B：员工层状态机与 WorkforceService
 **里程碑**：M4a

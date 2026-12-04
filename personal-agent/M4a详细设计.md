@@ -281,6 +281,14 @@ pending → running → succeeded
 
 M4a 不实现容器；进程/目录隔离 + 工具白名单。
 
+**实现说明（阶段 C，2026-12-04）**：`apps/daemon/src/bootstrap/workspace-service.ts` 已落地
+上述规则。`ensureWorkspace` 以 0700 创建 `<dataDir>/employees/<id>/workspace`，先 lstat
+员工目录拒绝 symlink，再要求工作区 realpath 严格等于约定路径；`resolveRead` /
+`resolveWrite` 先拒绝绝对路径、NUL 与 `..` 越界，再 realpath 目标（读）或父目录与已存在
+目标（写）。写入要求父目录已存在，阶段 C 不提供删除/重命名工具；`fs.write` 必须经
+`ToolBroker` 的审批回调。realpath 检查与真正打开文件之间仍有 TOCTOU 窗口，M4a 接受该
+边界；要消除它需要 `openat`/容器，不在本阶段范围。
+
 ---
 
 ## 8. 工具与权限
@@ -321,6 +329,19 @@ M4a 不实现容器；进程/目录隔离 + 工具白名单。
 - 超时（默认 10 分钟）
 - 输出上限（如 200KB）
 - 退出码 + 输出哈希写 verification
+
+**实现说明（阶段 C，2026-12-04）**：`apps/daemon/src/bootstrap/tool-broker.ts` 已实现
+`fs.read/list/search/write`、`cmd.run`、`git.status/diff/log` 八个工具。每次调用按
+“工具存在 → `allowedTools` 权限（空集合 fail closed）→ Zod 参数 → 工作区路径 →
+写文件审批 → 执行”推进；所有失败返回带 `outcome` 与 `error.code` 的 `ToolResult`，
+不向调用方抛错。`allowedTools` 由构造参数注入，阶段 E 从岗位默认工具/员工权限解析，
+本阶段不建 `employee_permission` 表。写文件审批只留 `ToolApproval` 回调，阶段 F 接
+持久化 `approval` 表。阶段 C 不写 `tool_call`、不做预算与 DoD 验证，留给阶段 D。
+
+命令白名单是“键 → `ToolCommand { executable, args, timeoutMs? }`”，`spawn` 使用
+`shell:false`、固定 cwd 与最小环境变量，模型不能传入任意参数；默认超时 10 分钟、
+输出上限 200KB，超限或超时立即 SIGKILL。默认只登记只读 Git 命令；`cmd.run` 只执行
+调用方显式配置的白名单键。
 
 ---
 
@@ -472,7 +493,7 @@ budget.summary
 | --- | --- |
 | A | 迁移 + role/employee/work_item 表（✅ 2026-12-02：`0006_workforce_core.sql` + 三个 DAO） |
 | B | WorkforceService / 状态机（✅ 2026-12-03：`workforce-state.ts` + `workforce-service.ts`，26 例测试；阶段 B 将 WorkItemService 的生命周期方法合并进 WorkforceService，保证领取时员工/任务两条 CAS 在同一事务） |
-| C | WorkspaceService / ToolBroker |
+| C | WorkspaceService / ToolBroker（✅ 2026-12-04：`workspace-service.ts` + `tool-broker.ts`，17+21 例测试；工作区 realpath 隔离、8 个工具、写文件审批回调、命令白名单/超时/输出上限） |
 | D | ExecutionLoop + 验证 + 预算 |
 | E | IPC / UI |
 | F | 审批 + 恢复 + 验收 |
