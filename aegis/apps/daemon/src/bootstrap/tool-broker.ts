@@ -14,11 +14,11 @@
  * 变成任务状态与可见错误。
  */
 
-import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { z } from "zod";
+import { runProcess } from "./command-runner.js";
 import { WorkspaceError, type WorkspaceService } from "./workspace-service.js";
 
 /** M4a 阶段 C 登记的工具名 */
@@ -51,6 +51,14 @@ export type ToolErrorCode =
   | "OUTPUT_LIMIT"
   | "INTERNAL";
 
+/** 写入成功后产生的证据；执行循环据此落 `artifact` 表 */
+export interface ToolArtifact {
+  /** 工作区相对路径 */
+  path: string;
+  sha256: string;
+  kind: "file" | "diff" | "report";
+}
+
 /** 工具执行结果；无论成功失败都带耗时，便于后续写 tool_call */
 export interface ToolResult {
   tool: string;
@@ -66,6 +74,8 @@ export interface ToolResult {
   durationMs: number;
   /** 成功时为 null */
   error: { code: ToolErrorCode; message: string } | null;
+  /** 只有产生持久化文件的操作（当前为 fs.write）才有 */
+  artifact?: ToolArtifact;
 }
 
 /** 写文件审批请求；阶段 F 的 ApprovalService 会消费它 */
@@ -162,102 +172,6 @@ const CommandArgsSchema = z
   .strict();
 
 const NoArgsSchema = z.object({}).strict();
-
-/** 进程执行的内部结果 */
-interface ProcessOutcome {
-  stdout: string;
-  stderr: string;
-  exitCode: number | null;
-  signal: NodeJS.Signals | null;
-  truncated: boolean;
-  timedOut: boolean;
-  spawnError: Error | null;
-}
-
-/**
- * 用 execFile 语义执行固定命令：不经过 shell、固定 cwd、最小环境变量。
- *
- * 输出超过上限时立刻 SIGKILL，避免一个疯狂打印的进程把内存吃满；超时同理。
- */
-function runProcess(
-  executable: string,
-  args: readonly string[],
-  cwd: string,
-  timeoutMs: number,
-  maxOutputBytes: number,
-): Promise<ProcessOutcome> {
-  return new Promise((resolve) => {
-    const env: NodeJS.ProcessEnv = {
-      PATH: process.env.PATH ?? "",
-      HOME: cwd,
-      LANG: process.env.LANG ?? "C.UTF-8",
-      LC_ALL: process.env.LC_ALL ?? "",
-      TMPDIR: tmpdir(),
-    };
-
-    const child = spawn(executable, [...args], {
-      cwd,
-      shell: false,
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
-      env,
-    });
-
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    let used = 0;
-    let truncated = false;
-    let timedOut = false;
-    let spawnError: Error | null = null;
-    let settled = false;
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGKILL");
-    }, timeoutMs);
-
-    const append = (target: Buffer[], chunk: Buffer): void => {
-      const remaining = maxOutputBytes - used;
-      if (remaining <= 0) {
-        truncated = true;
-        child.kill("SIGKILL");
-        return;
-      }
-      if (chunk.length > remaining) {
-        target.push(chunk.subarray(0, remaining));
-        used += remaining;
-        truncated = true;
-        child.kill("SIGKILL");
-        return;
-      }
-      target.push(chunk);
-      used += chunk.length;
-    };
-
-    const finish = (exitCode: number | null, signal: NodeJS.Signals | null): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({
-        stdout: Buffer.concat(stdout).toString("utf8"),
-        stderr: Buffer.concat(stderr).toString("utf8"),
-        exitCode,
-        signal,
-        truncated,
-        timedOut,
-        spawnError,
-      });
-    };
-
-    child.stdout.on("data", (chunk: Buffer) => append(stdout, chunk));
-    child.stderr.on("data", (chunk: Buffer) => append(stderr, chunk));
-    child.on("error", (err) => {
-      spawnError = err;
-      finish(null, null);
-    });
-    child.on("close", (code, signal) => finish(code, signal));
-  });
-}
 
 /** 工具代理：权限、参数、路径、命令白名单与输出上限的统一入口 */
 export class ToolBroker {
@@ -455,7 +369,11 @@ export class ToolBroker {
     }
 
     writeFileSync(absolute, args.content, { encoding: "utf8", mode: 0o600 });
-    return this.#success("fs.write", started, `已写入 ${bytes} 字节`, { truncated: false });
+    const sha256 = createHash("sha256").update(args.content, "utf8").digest("hex");
+    return this.#success("fs.write", started, `已写入 ${bytes} 字节`, {
+      truncated: false,
+      artifact: { path: display, sha256, kind: "file" },
+    });
   }
 
   /** 执行 `cmd.run`：命令名必须在白名单里，不接受任意字符串 */
@@ -532,9 +450,14 @@ export class ToolBroker {
     tool: string,
     started: number,
     output: string,
-    extra: { stderr?: string; exitCode?: number | null; truncated?: boolean } = {},
+    extra: {
+      stderr?: string;
+      exitCode?: number | null;
+      truncated?: boolean;
+      artifact?: ToolArtifact;
+    } = {},
   ): ToolResult {
-    return {
+    const result: ToolResult = {
       tool,
       outcome: "success",
       output,
@@ -544,6 +467,8 @@ export class ToolBroker {
       durationMs: Math.max(0, this.#now() - started),
       error: null,
     };
+    if (extra.artifact) result.artifact = extra.artifact;
+    return result;
   }
 
   /** 构造失败结果，并把特定错误码映射成 denied / needs_approval / timeout */

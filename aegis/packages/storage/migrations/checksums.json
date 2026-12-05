@@ -36,6 +36,12 @@
       "name": "workforce_core",
       "file": "0006_workforce_core.sql",
       "checksum": "9ff80054d6e8e855cdd9665174b0510081c91a70a3186f4066b39c2d27fe1527"
+    },
+    {
+      "id": 7,
+      "name": "execution_and_evidence",
+      "file": "0007_execution_and_evidence.sql",
+      "checksum": "60437433c89197df6451d0e0a0ca5c9b2c6c09880c90b60660e744bdf88d5ee1"
     }
   ]
 }

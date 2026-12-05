@@ -20,13 +20,13 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 阶段 | **M4a 进行中**：阶段 A（员工层三表）、阶段 B（WorkforceService / 状态机）与阶段 C（工作区 / 工具代理）完成；阶段 D–F 待做 |
+| 阶段 | **M4a 进行中**：阶段 A（员工层三表）、B（WorkforceService / 状态机）、C（工作区 / 工具代理）与 D（ExecutionLoop / 验证 / 预算）完成；阶段 E–F 待做 |
 | 版本 | daemon `0.2.0-r2` ／ 桌面 `0.3.0-r3` |
-| 校验 | `pnpm verify` 全绿（523 通过 / 9 跳过，44 个测试文件）；`pnpm verify:desktop` 11/11 为 2026-12-02 基线（本阶段未改桌面） |
+| 校验 | `pnpm verify` 全绿（550 通过 / 9 跳过，48 个测试文件）；`pnpm verify:desktop` 11/11 为 2026-12-02 基线（本阶段未改桌面） |
 | 启动 | `pnpm dev`（智能增量构建后启动；打包产物为 `dist/Aegis.app`） |
 | 数据目录 | `~/Library/Application Support/Aegis`（含 `desktop.log`） |
-| 已实现 | 提醒创建/重复规则/到点投递/补偿/免打扰/历史/托盘/自启/首次向导/崩溃自恢复/启动看门狗/打包（ad-hoc）/备份导出；M4a 员工层三表、状态机、工作区 realpath 隔离与 ToolBroker |
-| **未实现** | 系统通知（macOS 拒绝未签名应用，用窗口提醒兜底）、正式签名/公证/DMG、监测器(M2)、LLM+知识库(M3)、M4a 阶段 D–F（执行循环/验证/预算/IPC/审批） |
+| 已实现 | 提醒创建/重复规则/到点投递/补偿/免打扰/历史/托盘/自启/首次向导/崩溃自恢复/启动看门狗/打包（ad-hoc）/备份导出；M4a 员工层三表、状态机、工作区 realpath 隔离、ToolBroker、ExecutionLoop、DoD 验证与预算账本 |
+| **未实现** | 系统通知（macOS 拒绝未签名应用，用窗口提醒兜底）、正式签名/公证/DMG、监测器(M2)、LLM+知识库(M3)、M4a 阶段 E–F（IPC/UI/审批/恢复/验收） |
 | 已知坑 | 见 README 的 F1–F27 与 C-1–C-11 |
 
 ### 接手时先看这三处
@@ -59,6 +59,74 @@
 ---
 
 ## 记录（新的在最上面）
+
+### 2026-12-05 · M4a 阶段 D：执行循环、DoD 验证与预算
+**里程碑**：M4a
+**改了什么**：
+- 迁移 `packages/storage/migrations/0007_execution_and_evidence.sql`：新增
+  `work_step`（seq/kind/status/input/output/started_at/finished_at，seq 唯一）、
+  `tool_call`（只存 input_sha256，不存工具原文）、`artifact`（路径 + sha256 + kind）、
+  `verification`（command/exit_code/output_sha256/output_excerpt/status）、
+  `budget_ledger`（token/cost/duration/tool_call 四类流水）；全部按用户资产/审计证据
+  处理，不参与 retention 清理。已用 `node tools/gen-migrations.mjs --force` 重新生成
+  `packages/storage/src/migrations.generated.ts`（0007 checksum 前缀 `60437433c891`）。
+- 契约 `packages/contracts/src/index.ts` 新增 `WorkStep`、`ToolCall`、`Artifact`、
+  `Verification`、`BudgetLedger` 及对应枚举/输入 schema。
+- 存储包新增五个 DAO：`work-step-dao.ts`、`tool-call-dao.ts`、`artifact-dao.ts`、
+  `verification-dao.ts`、`budget-ledger-dao.ts`，并在 `index.ts` 导出。
+  `verification-dao.hasCompletePass()` 的语义是“至少一条记录且全部 passed”；阶段 D
+  不做重试，阶段 F 加重试时必须补 attempt 分组，否则旧失败记录会永久阻止完成。
+- `apps/daemon/src/bootstrap/command-runner.ts`：从 ToolBroker 抽出固定命令执行器，
+  ToolBroker 的 `cmd.run` 与 VerificationService 的 DoD 命令共用同一套
+  `shell:false` + 固定 cwd + 最小环境 + 超时/输出上限 SIGKILL 边界。
+- `apps/daemon/src/bootstrap/verification-service.ts`：DoD 只接受**已登记命令名**，
+  不接受 shell 字符串；逐条执行并落 verification（完整输出 sha256 + 截断摘要）；
+  至少一条且全部 `exitCode===0 && !timedOut && !spawnError` 才算通过。
+- `apps/daemon/src/bootstrap/budget-service.ts`：任务级限额覆盖员工级，已用量从
+  `budget_ledger` SUM；`evaluate` 在 80% 返回 warning、严格 `used > limit` 才超限；
+  `assertWithin` 用“当前用量 + 下一步预估”做执行前预检，超限抛 `BudgetExceededError`。
+- `apps/daemon/src/bootstrap/workforce-service.ts`：新增 `beginVerification`
+  （running→verifying，员工保持 running）、`completeWorkItem`（verifying→done，
+  必须有完整通过的验证记录，否则 `MISSING_VERIFICATION`）、`pauseForApproval`
+  （running→needs_approval，释放员工，原因写 last_error 供界面展示）。
+- `apps/daemon/src/bootstrap/execution-loop.ts`：领取 queued 任务 → 预算预检 →
+  写 plan work_step → 调 planner → 校验计划（步骤数 ≤50、工具在 allowedTools、
+  expectedDod 不得改写任务 DoD）→ 逐步执行 ToolBroker 并落 work_step/tool_call/
+  artifact → 预算复查 → beginVerification → VerificationService → 通过
+  `completeWorkItem`，失败 `failWorkItem`，需审批 `pauseForApproval`。
+- 测试新增 `execution-dao.test.ts`（7）、`execution-loop.test.ts`（9）、
+  `budget-service.test.ts`（5）、`verification-service.test.ts`（6），共 27 例。
+**为什么**：
+- **DoD 用登记命令名而不是模型给的 shell 字符串**：阶段 D 还没接审批，允许任意
+  shell 等于把白名单与参数隔离全部作废；登记名让“验证脚本”由代码/配置决定，
+  模型只能选择跑哪条。
+- **expectedDod 必须与任务 DoD 完全一致**：否则模型可以把验收标准改成
+  `["true"]` 来“通过”；计划里的 DoD 只用于声明意图，不用于替换任务 DoD。
+- **工具原文不落库**：`tool_call` 只存参数哈希与安全错误摘要，避免把文件正文、
+  命令输出里的凭据写进数据库/日志；完整证据在 artifact/verification 的哈希里。
+- **预算从流水 SUM，不在内存累加**：daemon 崩溃重启后账本仍然准确；执行中的
+  时长用 `max(已记账, elapsed)` 兜底，避免整段 elapsed 与增量流水重复计算。
+- **不重试**：阶段 D 只做一次执行 + 一次验证；重试、审批恢复与崩溃恢复属于阶段 F，
+  提前实现会让失败证据与 attempt 语义没有唯一写入方。
+- **needs_approval 挂起而不是静默继续**：写文件/非白名单命令等需要审批的动作，
+  没有审批回调就停在 needs_approval；阶段 F 接持久化审批后再恢复执行。
+**验证**：
+- `pnpm exec tsc -p tsconfig.dev.json --noEmit` 通过；
+- 阶段 D 四个测试文件 27/27 通过；阶段 B/C 既有测试未回退；
+- `pnpm verify` 全绿：48 个测试文件，550 通过 / 9 跳过（559）；
+  `pnpm comments` 通过（146 文件，注释占比 15.0%）；Biome 无 error。
+**踩到的坑**：
+- 同一毫秒写入的 evidence 行，`ORDER BY created_at, id` 会按随机 UUID 排序，
+  导致验证记录顺序不稳定；四个证据 DAO 已改为 `ORDER BY ..., rowid ASC`，按插入顺序返回。
+- `execution-loop.test.ts` 最初直接对 draft 任务调用 `run()`，被状态机拒绝；
+  ExecutionLoop 只接受 queued，入队是阶段 E IPC 的职责，测试 fixture 已显式入队。
+- `#onBudgetWarning` 在 `exactOptionalPropertyTypes` 下不能显式赋 `undefined`，
+  声明为 `((evaluation) => void) | undefined` 才通过类型检查。
+- 异常时若不跟踪 `activeStepId`，work_step 会永久停在 running；现在外层 catch
+  会把当前步骤收口为 failed。
+**留给下次**：阶段 E 接 IPC/UI（role/employee/workitem/verification/budget 方法），
+阶段 F 做持久化审批、失败重试/恢复与 M4a 验收。ExecutionLoop 的 planner 目前是
+注入接口，阶段 E/F 需要接真正的 LLM 计划生成，并把计划/工具调用摘要送到界面。
 
 ### 2026-12-04 · M4a 阶段 C：工作区隔离与 ToolBroker
 **里程碑**：M4a

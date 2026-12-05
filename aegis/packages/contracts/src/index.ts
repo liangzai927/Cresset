@@ -291,3 +291,120 @@ export const WorkItemSchema = z
   })
   .strict();
 export type WorkItem = z.infer<typeof WorkItemSchema>;
+
+// ─── M4a 阶段 D：执行证据链（《M4a详细设计》§5.5–§5.9）───────────────
+
+/** 执行步骤类型：计划、工具调用、验证、备注 */
+export const WorkStepKindSchema = z.enum(["plan", "tool", "verify", "note"]);
+export type WorkStepKind = z.infer<typeof WorkStepKindSchema>;
+
+/**
+ * 执行步骤状态。
+ *
+ * `pending → running → succeeded / failed / skipped`；跳过必须写明原因，
+ * 不能把"没执行"伪装成"成功"。
+ */
+export const WorkStepStatusSchema = z.enum(["pending", "running", "succeeded", "failed", "skipped"]);
+export type WorkStepStatus = z.infer<typeof WorkStepStatusSchema>;
+
+/** 执行步骤契约：UI 可按 seq 重放任务过程 */
+export const WorkStepSchema = z
+  .object({
+    id: z.string().min(1),
+    workItemId: z.string().min(1),
+    seq: z.number().int().positive(),
+    kind: WorkStepKindSchema,
+    status: WorkStepStatusSchema.default("pending"),
+    /** 步骤输入摘要（工具名、参数摘要等），不存大段文件内容 */
+    input: z.record(z.unknown()).default({}),
+    /** 步骤输出摘要（结果码、错误摘要等） */
+    output: z.record(z.unknown()).default({}),
+    createdAt: z.number().int().nonnegative(),
+    startedAt: z.number().int().nonnegative().nullable().default(null),
+    finishedAt: z.number().int().nonnegative().nullable().default(null),
+  })
+  .strict();
+export type WorkStep = z.infer<typeof WorkStepSchema>;
+
+/** 工具调用结果；与 ToolBroker 的 outcome 对齐，审批挂起不算执行结果 */
+export const ToolCallOutcomeSchema = z.enum(["success", "denied", "timeout", "error"]);
+export type ToolCallOutcome = z.infer<typeof ToolCallOutcomeSchema>;
+
+/**
+ * 工具调用摘要。
+ *
+ * 只记录输入哈希而不记录原文：文件内容、命令参数与 brief 都可能含敏感数据，
+ * 证据链只需要证明"用同一输入调用过"，不需要复述输入。
+ */
+export const ToolCallSchema = z
+  .object({
+    id: z.string().min(1),
+    employeeId: z.string().min(1),
+    workItemId: z.string().min(1),
+    tool: z.string().min(1).max(100),
+    inputSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    outcome: ToolCallOutcomeSchema,
+    durationMs: z.number().int().nonnegative(),
+    /** 安全错误摘要；成功时为 null */
+    error: z.string().max(2_000).nullable().default(null),
+    createdAt: z.number().int().nonnegative(),
+  })
+  .strict();
+export type ToolCall = z.infer<typeof ToolCallSchema>;
+
+/** 产物类型：文件、补丁、报告 */
+export const ArtifactKindSchema = z.enum(["file", "diff", "report"]);
+export type ArtifactKind = z.infer<typeof ArtifactKindSchema>;
+
+/** 产物契约：路径必须是工作区相对路径，sha256 用于证明内容未被替换 */
+export const ArtifactSchema = z
+  .object({
+    id: z.string().min(1),
+    workItemId: z.string().min(1),
+    path: z.string().min(1).max(4_096),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    kind: ArtifactKindSchema,
+    createdAt: z.number().int().nonnegative(),
+  })
+  .strict();
+export type Artifact = z.infer<typeof ArtifactSchema>;
+
+/** 验证结果状态；未执行/不适用用 skipped，不能当作通过 */
+export const VerificationStatusSchema = z.enum(["passed", "failed", "skipped"]);
+export type VerificationStatus = z.infer<typeof VerificationStatusSchema>;
+
+/** 单条 DoD 验证记录：命令登记名、退出码、输出哈希与截断摘要 */
+export const VerificationSchema = z
+  .object({
+    id: z.string().min(1),
+    workItemId: z.string().min(1),
+    command: z.string().min(1).max(500),
+    exitCode: z.number().int().nullable().default(null),
+    outputSha256: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .nullable()
+      .default(null),
+    outputExcerpt: z.string().max(8_000).default(""),
+    status: VerificationStatusSchema,
+    createdAt: z.number().int().nonnegative(),
+  })
+  .strict();
+export type Verification = z.infer<typeof VerificationSchema>;
+
+/** 预算流水类型：token、金额、时长、工具调用次数 */
+export const BudgetLedgerKindSchema = z.enum(["token", "cost", "duration", "tool_call"]);
+export type BudgetLedgerKind = z.infer<typeof BudgetLedgerKindSchema>;
+
+/** 预算流水：一条记录只增加一个维度，汇总由 BudgetService 负责 */
+export const BudgetLedgerSchema = z
+  .object({
+    id: z.string().min(1),
+    employeeId: z.string().min(1),
+    workItemId: z.string().min(1),
+    kind: BudgetLedgerKindSchema,
+    amount: z.number().nonnegative(),
+    at: z.number().int().nonnegative(),
+  })
+  .strict();
+export type BudgetLedger = z.infer<typeof BudgetLedgerSchema>;

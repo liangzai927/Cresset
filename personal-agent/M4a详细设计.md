@@ -372,6 +372,14 @@ M4a 不实现容器；进程/目录隔离 + 工具白名单。
 }
 ```
 
+> **阶段 D 实现（2026-12-05）**：`ExecutionLoop` 只接受 `queued` 任务（入队由阶段 E 的
+> IPC 负责），planner 以 `Planner` 接口注入，阶段 D 不绑定具体 LLM。计划校验会拒绝
+> 超过 50 步、未授权工具，以及 `expectedDod` 与任务 DoD 不一致的计划——模型不能
+> 用更弱的验收标准替换任务 DoD。执行中每步写 `work_step`，工具结果写 `tool_call`
+> （只存参数哈希）与 `artifact`；写文件需要审批而审批链路尚未接通时，任务停在
+> `needs_approval`，不默认放行。阶段 D 不做重试与交付摘要生成：失败直接 `failed`，
+> 重试/恢复/摘要分别留给阶段 F 与阶段 E。
+
 ---
 
 ## 10. 验证
@@ -390,6 +398,13 @@ VerificationService：
 - 失败 → 任务不能 done
 - 输出截断，避免日志爆炸
 - 验证期间不允许员工修改验证脚本
+
+> **阶段 D 实现（2026-12-05）**：DoD 落成“已登记命令名”而不是设计示例里的 shell
+> 字符串。`VerificationService` 只接受 `commands` 映射里的键，命令与参数由配置决定，
+> 模型只能选择跑哪条，避免把任意 shell 注入验证环节。每条命令在 workspace 内执行，
+> 记录 exit code、完整输出 sha256 与截断摘要；至少一条且全部
+> `exitCode===0 && !timedOut && !spawnError` 才算通过。员工仍可能修改测试源码，
+> 本阶段只保证命令/参数不可替换，这是设计稿已接受的边界。
 
 ---
 
@@ -414,6 +429,13 @@ VerificationService：
 - 超预算继续
 
 审批结果持久化，不依赖内存。
+
+> **阶段 D 实现（2026-12-05）**：`BudgetService` 从 `budget_ledger` 按维度 SUM 已用量，
+> 任务级非 null 限额覆盖员工级；80% 只产生 warning（UI 通知在阶段 E），严格
+> `used > limit` 才超限。执行前用“当前用量 + 下一步预估”做预检，超限抛
+> `BudgetExceededError` 并让任务落到 `failed`；长任务用
+> `max(已记账时长, 当前 elapsed)` 兜底，避免重复记账。审批门本身在阶段 D 只留
+> `ToolApproval` 回调与 `needs_approval` 状态；持久化审批、超预算续跑与恢复在阶段 F。
 
 ---
 
@@ -494,7 +516,7 @@ budget.summary
 | A | 迁移 + role/employee/work_item 表（✅ 2026-12-02：`0006_workforce_core.sql` + 三个 DAO） |
 | B | WorkforceService / 状态机（✅ 2026-12-03：`workforce-state.ts` + `workforce-service.ts`，26 例测试；阶段 B 将 WorkItemService 的生命周期方法合并进 WorkforceService，保证领取时员工/任务两条 CAS 在同一事务） |
 | C | WorkspaceService / ToolBroker（✅ 2026-12-04：`workspace-service.ts` + `tool-broker.ts`，17+21 例测试；工作区 realpath 隔离、8 个工具、写文件审批回调、命令白名单/超时/输出上限） |
-| D | ExecutionLoop + 验证 + 预算 |
+| D | ExecutionLoop + 验证 + 预算（✅ 2026-12-05：`execution-loop.ts` + `verification-service.ts` + `budget-service.ts` + `0007` 五张证据表，27 例新增测试） |
 | E | IPC / UI |
 | F | 审批 + 恢复 + 验收 |
 

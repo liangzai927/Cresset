@@ -25,6 +25,7 @@ import {
   type ListWorkItemsFilter,
   RoleDao,
   type UpdateRolePatch,
+  VerificationDao,
   WorkItemDao,
 } from "@aegis/storage";
 import { canTransitionEmployee, canTransitionWorkItem } from "./workforce-state.js";
@@ -39,7 +40,8 @@ export type WorkforceErrorCode =
   | "INVALID_TRANSITION"
   | "EMPLOYEE_BUSY"
   | "CONFLICT"
-  | "INVALID_INPUT";
+  | "INVALID_INPUT"
+  | "MISSING_VERIFICATION";
 
 /**
  * 员工层业务错误。
@@ -81,6 +83,7 @@ export class WorkforceService {
   readonly #roles: RoleDao;
   readonly #employees: EmployeeDao;
   readonly #workItems: WorkItemDao;
+  readonly #verifications: VerificationDao;
 
   constructor(options: WorkforceServiceOptions) {
     this.#db = options.db;
@@ -88,6 +91,7 @@ export class WorkforceService {
     this.#roles = new RoleDao(options.db, options.now);
     this.#employees = new EmployeeDao(options.db, options.now);
     this.#workItems = new WorkItemDao(options.db, options.now);
+    this.#verifications = new VerificationDao(options.db, options.now);
   }
 
   // ── 岗位 ──────────────────────────────────────────────────────────────
@@ -327,8 +331,77 @@ export class WorkforceService {
       });
       if (!moved) throw this.#conflict("工作项状态已被其他操作改变，标记失败失败");
 
-      // 失败可能从 running / verifying / needs_approval 进入，后两者在阶段 D/F
-      // 仍由同一员工持有；统一尝试 running → idle，员工已不在 running 就空转。
+      // 失败可能从 running / verifying 进入；needs_approval 在阶段 F 才有
+      // 恢复路径。统一尝试 running → idle，员工已不在 running 就空转。
+      this.#employees.transitionStatus(item.employeeId, "running", "idle");
+      return moved;
+    });
+  }
+
+  /**
+   * 进入验证阶段（running → verifying）。
+   *
+   * 员工保持 running：验证仍是该任务的工作时间，不能让另一个任务抢进来。
+   * 验证失败由 `failWorkItem` 收口，验证通过由 `completeWorkItem` 收口。
+   */
+  beginVerification(id: string): WorkItem {
+    return this.#db.transaction(() => {
+      const item = this.#requireWorkItem(id);
+      this.#assertWorkItemTransition(item.state, "verifying");
+      const moved = this.#workItems.transitionState(id, item.state, "verifying");
+      if (!moved) throw this.#conflict("工作项状态已被其他操作改变，进入验证失败");
+      return moved;
+    });
+  }
+
+  /**
+   * 验证通过后完成任务（verifying → done）。
+   *
+   * `done` 的唯一入口：必须存在完整通过的 verification 记录（至少一条且全部
+   * passed）。这条检查放在服务层而不是调用方，是为了让任何未来的 IPC/脚本
+   * 都无法绕过"没验证不能 done"。
+   */
+  completeWorkItem(id: string): WorkItem {
+    return this.#db.transaction(() => {
+      const item = this.#requireWorkItem(id);
+      this.#assertWorkItemTransition(item.state, "done");
+      if (!this.#verifications.hasCompletePass(id)) {
+        throw new WorkforceError("MISSING_VERIFICATION", "没有完整通过的验证记录，不能标记完成");
+      }
+
+      const moved = this.#workItems.transitionState(id, item.state, "done", {
+        finishedAt: this.#now(),
+      });
+      if (!moved) throw this.#conflict("工作项状态已被其他操作改变，完成任务失败");
+
+      this.#employees.transitionStatus(item.employeeId, "running", "idle");
+      return moved;
+    });
+  }
+
+  /**
+   * 因等待人工审批挂起（running → needs_approval）。
+   *
+   * 阶段 D 只负责挂起并释放员工；审批决议、恢复与持久化在阶段 F。
+   * 原因写进 `last_error` 仅作为界面可见说明，不代表任务失败。
+   */
+  pauseForApproval(id: string, rawReason: string): WorkItem {
+    const reason = rawReason.trim();
+    if (reason.length === 0) {
+      throw new WorkforceError("INVALID_INPUT", "审批原因不能为空");
+    }
+    if (reason.length > 2_000) {
+      throw new WorkforceError("INVALID_INPUT", "审批原因不能超过 2000 字");
+    }
+
+    return this.#db.transaction(() => {
+      const item = this.#requireWorkItem(id);
+      this.#assertWorkItemTransition(item.state, "needs_approval");
+      const moved = this.#workItems.transitionState(id, item.state, "needs_approval", {
+        lastError: reason,
+      });
+      if (!moved) throw this.#conflict("工作项状态已被其他操作改变，挂起审批失败");
+
       this.#employees.transitionStatus(item.employeeId, "running", "idle");
       return moved;
     });
