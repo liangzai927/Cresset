@@ -51,6 +51,7 @@
     <nav class="tabs" role="tablist">
       <button class="tab active" data-tab="tasks" role="tab">提醒</button>
       <button class="tab" data-tab="history" role="tab">历史</button>
+      <button class="tab" data-tab="workforce" role="tab">员工</button>
       <button class="tab" data-tab="settings" role="tab">设置</button>
     </nav>
 
@@ -78,6 +79,102 @@
         </div>
         <ul class="history-list" id="history-list"></ul>
         <p class="empty hidden" id="history-empty">还没有通知记录。</p>
+      </section>
+
+      <!-- ── 员工页 ─────────────────────────────────────────────── -->
+      <section class="panel" id="panel-workforce" role="tabpanel">
+        <div class="toolbar">
+          <button class="btn btn-primary" id="btn-new-employee">新建员工</button>
+          <button class="btn btn-ghost" id="btn-new-role">新建岗位</button>
+          <div class="spacer"></div>
+          <span class="hint" id="workforce-hint"></span>
+          <button class="btn btn-ghost" id="btn-refresh-workforce">刷新</button>
+        </div>
+
+        <div class="settings-group">
+          <h2>岗位</h2>
+          <div class="chip-row" id="workforce-roles"></div>
+          <p class="hint hidden" id="workforce-roles-empty">还没有岗位。先建岗位，再建员工。</p>
+        </div>
+
+        <div class="settings-group hidden" id="role-form-wrap">
+          <h2>新建岗位</h2>
+          <form class="form-grid" id="role-form">
+            <label class="form-field">名称
+              <input id="wf-role-name" maxlength="100" required placeholder="例如：代码工程师" />
+            </label>
+            <label class="form-field">职责说明
+              <textarea id="wf-role-description" rows="2" maxlength="2000" placeholder="这个岗位负责什么"></textarea>
+            </label>
+            <label class="form-field">默认工具（逗号分隔）
+              <input id="wf-role-tools" placeholder="fs.read,fs.list,fs.search,fs.write,cmd.run" />
+            </label>
+            <label class="form-field">默认 DoD（逗号分隔，登记命令名）
+              <input id="wf-role-dod" placeholder="node.version" />
+            </label>
+            <div class="form-actions">
+              <button class="btn btn-primary" type="submit">创建岗位</button>
+              <button class="btn btn-ghost" type="button" id="btn-cancel-role">取消</button>
+            </div>
+          </form>
+        </div>
+
+        <ul class="task-list" id="workforce-employees"></ul>
+        <p class="empty hidden" id="workforce-employees-empty">
+          还没有员工。点「新建员工」绑定一个岗位。
+        </p>
+
+        <div class="settings-group hidden" id="employee-form-wrap">
+          <h2>新建员工</h2>
+          <form class="form-grid" id="employee-form">
+            <label class="form-field">岗位
+              <select id="wf-employee-role" required></select>
+            </label>
+            <label class="form-field">名称
+              <input id="wf-employee-name" maxlength="100" required placeholder="例如：小码" />
+            </label>
+            <div class="form-actions">
+              <button class="btn btn-primary" type="submit">创建员工</button>
+              <button class="btn btn-ghost" type="button" id="btn-cancel-employee">取消</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="settings-group">
+          <h2>新建任务</h2>
+          <form class="form-grid" id="workforce-task-form">
+            <label class="form-field">员工
+              <select id="wf-task-employee" required></select>
+            </label>
+            <label class="form-field">标题
+              <input id="wf-task-title" maxlength="200" required placeholder="例如：检查项目构建" />
+            </label>
+            <label class="form-field">说明
+              <textarea id="wf-task-brief" rows="2" maxlength="8000" placeholder="任务目标、约束、交付物"></textarea>
+            </label>
+            <label class="form-field">优先级
+              <select id="wf-task-priority">
+                <option value="normal">普通</option>
+                <option value="high">高</option>
+                <option value="low">低</option>
+              </select>
+            </label>
+            <label class="form-field">DoD（逗号分隔，留空继承岗位）
+              <input id="wf-task-dod" placeholder="node.version,pnpm.build" />
+            </label>
+            <div class="form-actions">
+              <button class="btn btn-primary" type="submit">创建任务</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="settings-group">
+          <h2>任务看板</h2>
+          <ul class="task-list" id="workforce-workitems"></ul>
+          <p class="empty hidden" id="workforce-workitems-empty">还没有任务。</p>
+        </div>
+
+        <div class="settings-group hidden" id="workforce-detail"></div>
       </section>
 
       <!-- ── 设置页 ─────────────────────────────────────────────── -->

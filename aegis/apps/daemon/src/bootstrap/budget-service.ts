@@ -104,6 +104,17 @@ export class BudgetService {
     };
   }
 
+  /** 按员工汇总某时间点之后的消耗；员工卡片的“今日消耗”用它 */
+  usageForEmployee(employeeId: string, since: number): BudgetUsage {
+    const ledger: LedgerUsage = this.#ledger.usageByEmployeeSince(employeeId, since);
+    return {
+      tokens: ledger.token,
+      costUsd: ledger.cost,
+      durationS: ledger.duration,
+      toolCalls: ledger.tool_call,
+    };
+  }
+
   /** 记录一笔消耗；金额与时长允许小数，token/次数调用方应传整数 */
   record(input: {
     employeeId: string;

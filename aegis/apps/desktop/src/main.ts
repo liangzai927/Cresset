@@ -46,7 +46,10 @@ import type {
   BriefingSettings,
   CalendarSettings,
   ChannelStatus,
+  CreateEmployeePayload,
+  CreateRolePayload,
   CreateTaskPayload,
+  CreateWorkItemPayload,
   DiagnosticInfo,
   DndSettingsView,
   EmailMonitorSettings,
@@ -67,8 +70,16 @@ import type {
   TaskEditItem,
   TaskItem,
   UpdateInfo,
+  UpdateRolePayload,
   UpdateTaskPayload,
   WeatherSettings,
+  WorkforceBudgetSummary,
+  WorkforceEmployee,
+  WorkforceListFilter,
+  WorkforceRole,
+  WorkforceVerification,
+  WorkforceWorkItem,
+  WorkforceWorkItemDetail,
 } from "./api-types.js";
 import { deliverWithAttention, probeSystemNotification } from "./attention.js";
 import { type ChannelHostHandle, createElectronPresenter, startChannelHost } from "./channel-host.js";
@@ -583,6 +594,11 @@ async function ensureClient(waitMs = CLIENT_WAIT_MS): Promise<IpcClient> {
             notifyRefresh();
           }
         },
+        onEvent: (event, payload) => {
+          if (event === "workforce.changed") {
+            sendToRenderer("aegis:workforce-changed", payload);
+          }
+        },
       });
       await client.connect();
       ctx.client = client;
@@ -783,6 +799,83 @@ async function ipcSnoozeOccurrence(occurrenceId: string, minutes: number): Promi
   const r = (await client.call("task.snooze", { occurrenceId, minutes })) as { id: string };
   notifyRefresh();
   return r;
+}
+
+async function ipcListRoles(): Promise<{ items: WorkforceRole[] }> {
+  const client = await ensureClient();
+  return (await client.call("role.list", {})) as { items: WorkforceRole[] };
+}
+
+async function ipcCreateRole(payload: CreateRolePayload): Promise<{ id: string }> {
+  const client = await ensureClient();
+  return (await client.call("role.create", payload)) as { id: string };
+}
+
+async function ipcUpdateRole(payload: UpdateRolePayload): Promise<{ ok: boolean }> {
+  const client = await ensureClient();
+  return (await client.call("role.update", payload)) as { ok: boolean };
+}
+
+async function ipcListEmployees(): Promise<{ items: WorkforceEmployee[] }> {
+  const client = await ensureClient();
+  return (await client.call("employee.list", {})) as { items: WorkforceEmployee[] };
+}
+
+async function ipcCreateEmployee(
+  payload: CreateEmployeePayload,
+): Promise<{ id: string; workspaceRoot: string }> {
+  const client = await ensureClient();
+  return (await client.call("employee.create", payload)) as { id: string; workspaceRoot: string };
+}
+
+async function ipcPauseEmployee(id: string): Promise<{ ok: boolean }> {
+  const client = await ensureClient();
+  return (await client.call("employee.pause", { id })) as { ok: boolean };
+}
+
+async function ipcResumeEmployee(id: string): Promise<{ ok: boolean }> {
+  const client = await ensureClient();
+  return (await client.call("employee.resume", { id })) as { ok: boolean };
+}
+
+async function ipcListWorkItems(filter?: WorkforceListFilter): Promise<{ items: WorkforceWorkItem[] }> {
+  const client = await ensureClient();
+  return (await client.call("workitem.list", filter ?? {})) as { items: WorkforceWorkItem[] };
+}
+
+async function ipcCreateWorkItem(payload: CreateWorkItemPayload): Promise<{ id: string }> {
+  const client = await ensureClient();
+  return (await client.call("workitem.create", payload)) as { id: string };
+}
+
+async function ipcGetWorkItem(id: string): Promise<WorkforceWorkItemDetail | null> {
+  const client = await ensureClient();
+  return (await client.call("workitem.get", { id })) as WorkforceWorkItemDetail | null;
+}
+
+async function ipcStartWorkItem(id: string): Promise<{ ok: boolean; state: WorkforceWorkItem["state"] }> {
+  const client = await ensureClient();
+  return (await client.call("workitem.start", { id })) as {
+    ok: boolean;
+    state: WorkforceWorkItem["state"];
+  };
+}
+
+async function ipcCancelWorkItem(id: string): Promise<{ ok: boolean }> {
+  const client = await ensureClient();
+  return (await client.call("workitem.cancel", { id })) as { ok: boolean };
+}
+
+async function ipcListVerifications(workItemId: string): Promise<{ items: WorkforceVerification[] }> {
+  const client = await ensureClient();
+  return (await client.call("verification.list", { workItemId })) as {
+    items: WorkforceVerification[];
+  };
+}
+
+async function ipcGetBudgetSummary(workItemId: string): Promise<WorkforceBudgetSummary> {
+  const client = await ensureClient();
+  return (await client.call("budget.summary", { workItemId })) as WorkforceBudgetSummary;
 }
 
 async function ipcListNotifications(limit = 100): Promise<{ items: NotificationItem[] }> {
@@ -1629,6 +1722,63 @@ function registerIpcHandlers(): void {
     "aegis:dnd:set",
     wrap((settings: DndSettingsView) => ipcSetDnd(settings)),
   );
+  ipcMain.handle(
+    "aegis:workforce:roles:list",
+    wrap(() => ipcListRoles()),
+  );
+  ipcMain.handle(
+    "aegis:workforce:roles:create",
+    wrap((p: CreateRolePayload) => ipcCreateRole(p)),
+  );
+  ipcMain.handle(
+    "aegis:workforce:roles:update",
+    wrap((p: UpdateRolePayload) => ipcUpdateRole(p)),
+  );
+  ipcMain.handle(
+    "aegis:workforce:employees:list",
+    wrap(() => ipcListEmployees()),
+  );
+  ipcMain.handle(
+    "aegis:workforce:employees:create",
+    wrap((p: CreateEmployeePayload) => ipcCreateEmployee(p)),
+  );
+  ipcMain.handle(
+    "aegis:workforce:employees:pause",
+    wrap((id: string) => ipcPauseEmployee(id)),
+  );
+  ipcMain.handle(
+    "aegis:workforce:employees:resume",
+    wrap((id: string) => ipcResumeEmployee(id)),
+  );
+  ipcMain.handle(
+    "aegis:workforce:workitems:list",
+    wrap((filter?: WorkforceListFilter) => ipcListWorkItems(filter)),
+  );
+  ipcMain.handle(
+    "aegis:workforce:workitems:create",
+    wrap((p: CreateWorkItemPayload) => ipcCreateWorkItem(p)),
+  );
+  ipcMain.handle(
+    "aegis:workforce:workitems:get",
+    wrap((id: string) => ipcGetWorkItem(id)),
+  );
+  ipcMain.handle(
+    "aegis:workforce:workitems:start",
+    wrap((id: string) => ipcStartWorkItem(id)),
+  );
+  ipcMain.handle(
+    "aegis:workforce:workitems:cancel",
+    wrap((id: string) => ipcCancelWorkItem(id)),
+  );
+  ipcMain.handle(
+    "aegis:workforce:verifications:list",
+    wrap((workItemId: string) => ipcListVerifications(workItemId)),
+  );
+  ipcMain.handle(
+    "aegis:workforce:budget:summary",
+    wrap((workItemId: string) => ipcGetBudgetSummary(workItemId)),
+  );
+
   ipcMain.handle(
     "aegis:update:check",
     wrap(() => ipcCheckUpdate()),

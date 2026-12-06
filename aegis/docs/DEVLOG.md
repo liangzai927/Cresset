@@ -20,13 +20,13 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 阶段 | **M4a 进行中**：阶段 A（员工层三表）、B（WorkforceService / 状态机）、C（工作区 / 工具代理）与 D（ExecutionLoop / 验证 / 预算）完成；阶段 E–F 待做 |
+| 阶段 | **M4a 进行中**：阶段 A（员工层三表）、B（WorkforceService / 状态机）、C（工作区 / 工具代理）、D（ExecutionLoop / 验证 / 预算）与 E（员工层 IPC / 员工页）完成；阶段 F 待做 |
 | 版本 | daemon `0.2.0-r2` ／ 桌面 `0.3.0-r3` |
-| 校验 | `pnpm verify` 全绿（550 通过 / 9 跳过，48 个测试文件）；`pnpm verify:desktop` 11/11 为 2026-12-02 基线（本阶段未改桌面） |
+| 校验 | `pnpm verify` 全绿（555 通过 / 9 跳过，49 个测试文件）；`pnpm verify:desktop` 11/11（2026-12-06，DSH 沙箱下需 `AEGIS_E2E_NO_SANDBOX=1`） |
 | 启动 | `pnpm dev`（智能增量构建后启动；打包产物为 `dist/Aegis.app`） |
 | 数据目录 | `~/Library/Application Support/Aegis`（含 `desktop.log`） |
-| 已实现 | 提醒创建/重复规则/到点投递/补偿/免打扰/历史/托盘/自启/首次向导/崩溃自恢复/启动看门狗/打包（ad-hoc）/备份导出；M4a 员工层三表、状态机、工作区 realpath 隔离、ToolBroker、ExecutionLoop、DoD 验证与预算账本 |
-| **未实现** | 系统通知（macOS 拒绝未签名应用，用窗口提醒兜底）、正式签名/公证/DMG、监测器(M2)、LLM+知识库(M3)、M4a 阶段 E–F（IPC/UI/审批/恢复/验收） |
+| 已实现 | 提醒创建/重复规则/到点投递/补偿/免打扰/历史/托盘/自启/首次向导/崩溃自恢复/启动看门狗/打包（ad-hoc）/备份导出；M4a 员工层三表、状态机、工作区 realpath 隔离、ToolBroker、ExecutionLoop、DoD 验证、预算账本、员工层 IPC 与桌面员工页 |
+| **未实现** | 系统通知（macOS 拒绝未签名应用，用窗口提醒兜底）、正式签名/公证/DMG、监测器(M2)、LLM+知识库(M3)、M4a 阶段 F（审批/恢复/验收） |
 | 已知坑 | 见 README 的 F1–F27 与 C-1–C-11 |
 
 ### 接手时先看这三处
@@ -59,6 +59,50 @@
 ---
 
 ## 记录（新的在最上面）
+
+### 2026-12-06 · M4a 阶段 E：员工层 IPC 与员工页
+**里程碑**：M4a
+**改了什么**：
+- 契约 `packages/ipc-contract/src/index.ts`：新增岗位/员工/任务视图、创建/更新入参、
+  任务详情（步骤/工具调用/产物/验证/预算）、`workforce.changed` 事件，以及
+  `role.*`、`employee.*`、`workitem.*`、`verification.list`、`budget.summary` 方法。
+- daemon：
+  - `workforce-planner.ts` 把员工/岗位/DoD/可用工具拼成提示词，要求模型只返回
+    JSON 计划；解析后强制用任务 DoD 覆盖模型返回值；
+  - `workforce-runtime.ts` 装配 WorkforceService / WorkspaceService / ExecutionLoop /
+    BudgetService / 五个证据 DAO，提供员工视图、任务详情、预算摘要与异步启动；
+  - `workforce-methods.ts` 注册 IPC handler，统一参数校验与领域错误翻译；
+  - `run-daemon.ts` 实例化运行时，把 `workforce.changed` 广播给已连接桌面端；
+  - `LlmService.completeForPlanning` 走现有脱敏网关、钥匙串与每日额度。
+- 桌面端：`api-types.ts`/`preload.ts`/`main.ts` 增加具名通道与类型；renderer 新增
+  “员工”页，含岗位与员工创建、员工卡片、任务看板、任务详情（步骤/工具/验证/预算）、
+  暂停/恢复、3 秒轮询与事件刷新。
+**为什么**：
+- 工作区路径必须由员工 id 决定，因此 IPC 层先生成 uuid、创建目录、再把 id 传给 DAO；
+  这样不会出现“先落库、后建目录失败”的半初始化员工；
+- `workitem.start` 只负责入队并异步启动执行循环，立即返回状态，避免把一个可能跑
+  十分钟的任务卡在 RPC 调用里；完成/失败通过事件与轮询回到界面；
+- 计划的 `expectedDod` 不接受模型输入，只接受任务自身的 DoD，防止模型用更弱的
+  验收标准换 `done`；
+- 阶段 E 不实现 `workitem.retry`、`approval.*` 与运行中取消：它们分别依赖阶段 F 的
+  重试语义、持久化审批与执行器中断，提前写只会留下半启用入口。
+**验证**：
+- `pnpm exec tsc -p tsconfig.dev.json --noEmit` 通过；
+- `vitest run apps/daemon/src/bootstrap/workforce-runtime.test.ts` 5/5 通过；
+- `pnpm verify` 全绿：49 个测试文件，555 通过 / 9 跳过（564）；`pnpm comments`
+  150 文件、注释占比 14.6%；
+- `AEGIS_E2E_NO_SANDBOX=1 node tools/verify-desktop.mjs` 11/11 通过，截图确认
+  “员工”tab 可打开、空态与表单正常渲染。
+**踩到的坑**：
+- `ipc-contract` 用 zod 4、`contracts` 用 zod 3，直接 `z.array(contractsSchema)` 会报
+  `Property '_zod' is missing`；视图 schema 必须在 ipc-contract 内重写；
+- `exactOptionalPropertyTypes` 下不能把 `undefined` 显式赋给可选字段，构造 IPC 结果
+  与预算对象时要用条件展开；
+- DSH 的文件沙箱会让 Chromium 沙箱初始化失败，桌面验证需
+  `AEGIS_E2E_NO_SANDBOX=1`；这不是产品启动路径的改动；
+- 新增的导出 interface 都被 comments 门禁逐个点名，补中文 JSDoc 而不是加白名单。
+**留给下次**：阶段 F 接 `approval` 表与审批回调、运行中取消/重试、进程重启后的
+任务恢复，以及 PRD 的 2 岗位 × 3 任务验收；`workitem.retry` 与审批卡片到那时再开。
 
 ### 2026-12-05 · M4a 阶段 D：执行循环、DoD 验证与预算
 **里程碑**：M4a

@@ -458,6 +458,12 @@ budget.summary
 - 审计
 - 权限检查
 
+> **阶段 E 实现（2026-12-06）**：已接 `role.*`、`employee.list/create/get/pause/resume`、
+> `workitem.list/create/get/cancel/start`、`verification.list`、`budget.summary`，并新增
+> `workforce.changed` 事件。`workitem.retry` 与 `approval.*` 留给阶段 F；阶段 E 不提供
+> 运行中取消（执行器中断属于阶段 F）。契约包用 zod 4，而 `@aegis/contracts` 用 zod 3，
+> 因此视图 schema 在 `ipc-contract` 内重写，避免跨版本 `_zod` 不兼容。
+
 ---
 
 ## 13. UI
@@ -476,6 +482,10 @@ budget.summary
 - 过程可见
 - 失败可见
 - 不能显示“完成了”而没有验证证据
+
+> **阶段 E 实现（2026-12-06）**：桌面端新增“员工”页，含岗位/员工创建、员工卡片
+> （岗位/状态/当前任务/今日消耗）、任务看板、任务详情（步骤/工具调用/验证证据/产物/预算）、
+> 暂停/恢复；任务运行通过事件与 3 秒轮询刷新。审批卡片留到阶段 F。
 
 ---
 
@@ -517,7 +527,7 @@ budget.summary
 | B | WorkforceService / 状态机（✅ 2026-12-03：`workforce-state.ts` + `workforce-service.ts`，26 例测试；阶段 B 将 WorkItemService 的生命周期方法合并进 WorkforceService，保证领取时员工/任务两条 CAS 在同一事务） |
 | C | WorkspaceService / ToolBroker（✅ 2026-12-04：`workspace-service.ts` + `tool-broker.ts`，17+21 例测试；工作区 realpath 隔离、8 个工具、写文件审批回调、命令白名单/超时/输出上限） |
 | D | ExecutionLoop + 验证 + 预算（✅ 2026-12-05：`execution-loop.ts` + `verification-service.ts` + `budget-service.ts` + `0007` 五张证据表，27 例新增测试） |
-| E | IPC / UI |
+| E | IPC / UI（✅ 2026-12-06：`workforce-planner.ts` + `workforce-runtime.ts` + `workforce-methods.ts` + 桌面“员工”页，5 例运行时测试；`workitem.retry` / `approval.*` / 运行中取消留给 F） |
 | F | 审批 + 恢复 + 验收 |
 
 每个阶段完成即 `pnpm verify` + 提交。

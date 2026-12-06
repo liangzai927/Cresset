@@ -53,6 +53,8 @@ import { buildMonitorBindings } from "./monitor-bindings.js";
 import { MonitorRuntime } from "./monitor-runtime.js";
 import { BARK_DEVICE_KEY, EMAIL_PASSWORD_KEY, TELEGRAM_BOT_TOKEN_KEY } from "./notify-secrets.js";
 import { WeatherService } from "./weather-service.js";
+import { createLlmPlanner } from "./workforce-planner.js";
+import { WorkforceRuntime } from "./workforce-runtime.js";
 
 /** daemon 版本；与里程碑对应（发 tag 时同步更新） */
 export const DAEMON_VERSION = "0.2.0-r2";
@@ -183,6 +185,15 @@ export async function runDaemon(opts: RunDaemonOptions): Promise<RunningDaemon> 
     db,
     clock,
     secrets: new MacOsKeychain({ service: KEYCHAIN_SERVICE }),
+  });
+  // 阶段 E：员工层运行时。规划器走 LlmService 的脱敏网关；
+  // 没有配置模型时 start 会在生成计划阶段失败，并把原因写进任务 last_error。
+  const workforceRuntime = new WorkforceRuntime({
+    db,
+    dataDir: paths.dataDir,
+    now,
+    planner: createLlmPlanner(llmService),
+    log: (event, detail) => log("info", event, detail),
   });
   audit.record(
     {
@@ -468,6 +479,7 @@ export async function runDaemon(opts: RunDaemonOptions): Promise<RunningDaemon> 
         },
         llm: llmService,
         knowledge,
+        workforce: workforceRuntime,
         monitors: {
           status: () => monitorRuntime.status(),
           scan: (id) => monitorRuntime.scanById(id),
@@ -502,6 +514,11 @@ export async function runDaemon(opts: RunDaemonOptions): Promise<RunningDaemon> 
       },
     },
     log: (event, detail) => log("debug", event, detail),
+  });
+
+  // 员工/任务/执行状态变化推给已连接的桌面端；没有连接时 broadcast 返回 0。
+  workforceRuntime.onChanged((event) => {
+    ipc.broadcast("workforce.changed", event);
   });
 
   try {

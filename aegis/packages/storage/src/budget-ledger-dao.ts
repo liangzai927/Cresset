@@ -104,6 +104,22 @@ export class BudgetLedgerDao {
     return usage;
   }
 
+  /** 按员工与起始时间汇总四类预算；用于员工卡片的今日消耗 */
+  usageByEmployeeSince(employeeId: string, since: number): BudgetUsage {
+    const rows = rowsOf<{ kind: string; total: number }>(
+      this.#db.prepare(`SELECT kind, SUM(amount) AS total FROM budget_ledger
+        WHERE employee_id = ? AND at >= ? GROUP BY kind`),
+      employeeId,
+      since,
+    );
+    const usage: BudgetUsage = { token: 0, cost: 0, duration: 0, tool_call: 0 };
+    for (const row of rows) {
+      const kind = BudgetLedgerKindSchema.parse(row.kind);
+      usage[kind] = row.total;
+    }
+    return usage;
+  }
+
   /** 按发生顺序返回一个任务的预算流水 */
   listByWorkItem(workItemId: string): BudgetLedger[] {
     const rows = rowsOf<BudgetLedgerRow>(

@@ -25,6 +25,8 @@ import { parseJsonColumn, rowOf, rowsOf } from "./rows.js";
 /** 创建员工的入参校验；id/时间戳/初始状态由 DAO 决定 */
 export const CreateEmployeeInputSchema = z
   .object({
+    /** 可选 id：IPC 需要先按员工 id 生成工作区路径，再落库 */
+    id: z.string().uuid().optional(),
     roleId: z.string().min(1),
     name: z.string().min(1).max(100),
     workspaceRoot: z.string().min(1).max(4_096),
@@ -115,7 +117,7 @@ export class EmployeeDao {
   /** 创建员工，初始状态固定为 idle；岗位不存在或工作区重复都会抛错 */
   create(rawInput: CreateEmployeeInput): Employee {
     const input = CreateEmployeeInputSchema.parse(rawInput);
-    const id = randomUUID();
+    const id = input.id ?? randomUUID();
     const at = this.#now();
 
     this.#db

@@ -516,6 +516,74 @@ export class LlmService {
     }
   }
 
+  /**
+   * 为员工执行循环生成计划文本。
+   *
+   * 与 `answer`/`test` 共用同一套启用检查、额度与脱敏网关；调用方负责解析
+   * JSON 并做结构校验（`ExecutionLoop` 还会再校验工具与 DoD）。失败返回
+   * 可读原因而不抛错，让 `workitem.start` 能把任务停在 failed 并保留说明。
+   */
+  async completeForPlanning(
+    prompt: string,
+  ): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
+    const cfg = loadConfig(this.#configFile).config;
+    if (!cfg.llm.enabled) return { ok: false, reason: "模型未启用，无法生成执行计划" };
+    const apiKey = await this.#secrets.get(LLM_API_KEY);
+    if (!apiKey) return { ok: false, reason: "未配置 API Key，无法生成执行计划" };
+    let destination: string;
+    try {
+      destination = new URL(cfg.llm.baseUrl).host;
+    } catch {
+      return { ok: false, reason: "模型 Base URL 非法" };
+    }
+    if (!this.#consumeCall(cfg.llm.dailyCallLimit, "workforce.plan")) {
+      return { ok: false, reason: "已达到今日模型调用上限" };
+    }
+
+    const provider = new OpenAICompatibleProvider({
+      baseUrl: cfg.llm.baseUrl,
+      apiKey,
+      model: cfg.llm.model,
+      timeoutMs: cfg.llm.timeoutMs,
+    });
+    const gateway = new RedactingModelGateway({
+      provider,
+      policy: { maxOutboundClass: cfg.llm.maxOutboundClass },
+      now: () => this.#clock.wall(),
+      audit: (audit) => this.#recordAudit(audit),
+    });
+
+    try {
+      const result = await gateway.complete({
+        actor: "daemon",
+        purpose: "workforce-plan",
+        destination: `${destination}/${cfg.llm.model}`,
+        payload: prompt,
+        source: "team-doc",
+        model: cfg.llm.model,
+      });
+      return { ok: true, text: result.text.slice(0, 32_000) };
+    } catch (err) {
+      if (err instanceof OutboundBlockedError) {
+        return { ok: false, reason: `外发被拒绝：${err.message}` };
+      }
+      if (err instanceof ProviderError) {
+        const reason =
+          err.kind === "timeout"
+            ? `模型请求超时（${cfg.llm.timeoutMs}ms）`
+            : err.kind === "auth"
+              ? "模型鉴权失败，请检查 API Key"
+              : err.kind === "rate_limit"
+                ? "模型限流或额度不足"
+                : err.kind === "network"
+                  ? "模型网络连接失败"
+                  : "模型返回异常";
+        return { ok: false, reason };
+      }
+      return { ok: false, reason: "模型调用失败，请查看外发审计" };
+    }
+  }
+
   /** 今日调用数；`llm_usage` 按 UTC 天聚合 */
   #callsToday(): number {
     const dayKey = Math.floor(this.#clock.wall() / 86_400_000);

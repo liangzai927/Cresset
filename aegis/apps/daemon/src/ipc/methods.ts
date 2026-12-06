@@ -60,6 +60,8 @@ import {
   readSkill,
   SkillStoreError,
 } from "../bootstrap/skill-store.js";
+import type { WorkforceRuntime } from "../bootstrap/workforce-runtime.js";
+import { createWorkforceMethods } from "./workforce-methods.js";
 
 /** RPC 处理失败：携带错误码，交由 IpcServer 序列化 */
 export class MethodError extends Error {
@@ -294,6 +296,8 @@ export interface MethodsContext {
   llm?: LlmService;
   knowledge?: KnowledgeBase;
   secrets?: SecretStore;
+  /** 阶段 E 员工层；不传则员工方法不存在（daemon 启动失败时不暴露半套方法） */
+  workforce?: WorkforceRuntime;
 }
 
 /** 构造全部 RPC handler。返回对象直接交给 IpcServer 的 `methods` 选项 */
@@ -1352,6 +1356,9 @@ export function createMethods(
       await scheduler.deliver();
       return { ok: at.created };
     },
+    ...(context.workforce
+      ? createWorkforceMethods(context.workforce, (code, message) => new MethodError(code, message))
+      : {}),
   };
 }
 

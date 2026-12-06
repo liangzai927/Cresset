@@ -28,7 +28,10 @@ import type {
   BackupExportResult,
   BriefingSettings,
   CalendarSettings,
+  CreateEmployeePayload,
+  CreateRolePayload,
   CreateTaskPayload,
+  CreateWorkItemPayload,
   DesktopApi,
   DiagnosticInfo,
   DndSettingsView,
@@ -51,8 +54,16 @@ import type {
   TaskEditItem,
   TasksPage,
   UpdateInfo,
+  UpdateRolePayload,
   UpdateTaskPayload,
   WeatherSettings,
+  WorkforceBudgetSummary,
+  WorkforceEmployee,
+  WorkforceListFilter,
+  WorkforceRole,
+  WorkforceVerification,
+  WorkforceWorkItem,
+  WorkforceWorkItemDetail,
 } from "./api-types.js";
 
 /**
@@ -87,6 +98,47 @@ function buildApi(): DesktopApi {
     listNotifications: (limit?: number) =>
       ipcRenderer.invoke("aegis:notifications:list", limit) as Promise<NotificationsPage>,
     testNotify: () => ipcRenderer.invoke("aegis:notifications:test") as Promise<{ ok: boolean }>,
+
+    // ── 员工层（M4a 阶段 E）────────────────────────────────────────────
+    listRoles: () => ipcRenderer.invoke("aegis:workforce:roles:list") as Promise<{ items: WorkforceRole[] }>,
+    createRole: (payload: CreateRolePayload) =>
+      ipcRenderer.invoke("aegis:workforce:roles:create", payload) as Promise<{ id: string }>,
+    updateRole: (payload: UpdateRolePayload) =>
+      ipcRenderer.invoke("aegis:workforce:roles:update", payload) as Promise<{ ok: boolean }>,
+    listEmployees: () =>
+      ipcRenderer.invoke("aegis:workforce:employees:list") as Promise<{
+        items: WorkforceEmployee[];
+      }>,
+    createEmployee: (payload: CreateEmployeePayload) =>
+      ipcRenderer.invoke("aegis:workforce:employees:create", payload) as Promise<{
+        id: string;
+        workspaceRoot: string;
+      }>,
+    pauseEmployee: (id: string) =>
+      ipcRenderer.invoke("aegis:workforce:employees:pause", id) as Promise<{ ok: boolean }>,
+    resumeEmployee: (id: string) =>
+      ipcRenderer.invoke("aegis:workforce:employees:resume", id) as Promise<{ ok: boolean }>,
+    listWorkItems: (filter?: WorkforceListFilter) =>
+      ipcRenderer.invoke("aegis:workforce:workitems:list", filter) as Promise<{
+        items: WorkforceWorkItem[];
+      }>,
+    createWorkItem: (payload: CreateWorkItemPayload) =>
+      ipcRenderer.invoke("aegis:workforce:workitems:create", payload) as Promise<{ id: string }>,
+    getWorkItem: (id: string) =>
+      ipcRenderer.invoke("aegis:workforce:workitems:get", id) as Promise<WorkforceWorkItemDetail | null>,
+    startWorkItem: (id: string) =>
+      ipcRenderer.invoke("aegis:workforce:workitems:start", id) as Promise<{
+        ok: boolean;
+        state: WorkforceWorkItem["state"];
+      }>,
+    cancelWorkItem: (id: string) =>
+      ipcRenderer.invoke("aegis:workforce:workitems:cancel", id) as Promise<{ ok: boolean }>,
+    listVerifications: (workItemId: string) =>
+      ipcRenderer.invoke("aegis:workforce:verifications:list", workItemId) as Promise<{
+        items: WorkforceVerification[];
+      }>,
+    getBudgetSummary: (workItemId: string) =>
+      ipcRenderer.invoke("aegis:workforce:budget:summary", workItemId) as Promise<WorkforceBudgetSummary>,
 
     exportBackup: () => ipcRenderer.invoke("aegis:backup:export") as Promise<BackupExportResult>,
 
@@ -258,6 +310,13 @@ function buildApi(): DesktopApi {
       const listener = (): void => cb();
       ipcRenderer.on("aegis:refresh", listener);
       return () => ipcRenderer.removeListener("aegis:refresh", listener);
+    },
+
+    onWorkforceChanged: (cb: (event: { employeeId: string | null; workItemId: string | null }) => void) => {
+      const listener = (_e: unknown, event: { employeeId: string | null; workItemId: string | null }): void =>
+        cb(event);
+      ipcRenderer.on("aegis:workforce-changed", listener);
+      return () => ipcRenderer.removeListener("aegis:workforce-changed", listener);
     },
 
     onAlert: (cb: (payload: { title: string; body?: string; occurrenceId?: string }) => void) => {

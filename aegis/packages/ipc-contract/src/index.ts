@@ -459,6 +459,206 @@ export const HealthViewSchema = z
   .strict();
 export type HealthView = z.infer<typeof HealthViewSchema>;
 
+/** 预算上限视图；`null` 表示该维度不设限 */
+export const BudgetLimitsViewSchema = z
+  .object({
+    maxTokens: z.number().int().positive().nullable(),
+    maxCostUsd: z.number().nonnegative().nullable(),
+    maxDurationS: z.number().int().positive().nullable(),
+    maxToolCalls: z.number().int().positive().nullable(),
+  })
+  .strict();
+export type BudgetLimitsView = z.infer<typeof BudgetLimitsViewSchema>;
+
+/** 预算消耗视图；金额单位为美元，时长为秒 */
+export const BudgetUsageViewSchema = z
+  .object({
+    tokens: z.number().nonnegative(),
+    costUsd: z.number().nonnegative(),
+    durationS: z.number().nonnegative(),
+    toolCalls: z.number().nonnegative(),
+  })
+  .strict();
+export type BudgetUsageView = z.infer<typeof BudgetUsageViewSchema>;
+
+const DataClassViewSchema = z.enum(["L0", "L1", "L2", "L3"]);
+const EmployeeStatusViewSchema = z.enum(["idle", "running", "paused", "error"]);
+const WorkItemStateViewSchema = z.enum([
+  "draft",
+  "queued",
+  "running",
+  "verifying",
+  "needs_approval",
+  "done",
+  "failed",
+  "cancelled",
+]);
+const WorkItemPriorityViewSchema = z.enum(["low", "normal", "high"]);
+const WorkStepStatusViewSchema = z.enum(["pending", "running", "succeeded", "failed", "skipped"]);
+const ToolCallOutcomeViewSchema = z.enum(["success", "denied", "timeout", "error"]);
+const VerificationStatusViewSchema = z.enum(["passed", "failed", "skipped"]);
+
+/** 岗位视图 */
+export const RoleViewSchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    description: z.string(),
+    scope: z.array(z.string()),
+    prohibited: z.array(z.string()),
+    defaultTools: z.array(z.string()),
+    defaultDod: z.array(z.string()),
+    version: z.number().int(),
+    createdAt: z.number().int(),
+    updatedAt: z.number().int(),
+  })
+  .strict();
+export type RoleView = z.infer<typeof RoleViewSchema>;
+
+/** 任务视图；与数据库行解耦，UI 只看这些字段 */
+export const WorkItemViewSchema = z
+  .object({
+    id: z.string(),
+    employeeId: z.string(),
+    title: z.string(),
+    brief: z.string(),
+    state: WorkItemStateViewSchema,
+    priority: WorkItemPriorityViewSchema,
+    dod: z.array(z.string()),
+    budget: BudgetLimitsViewSchema,
+    createdAt: z.number().int(),
+    startedAt: z.number().int().nullable(),
+    finishedAt: z.number().int().nullable(),
+    lastError: z.string().nullable(),
+    updatedAt: z.number().int(),
+  })
+  .strict();
+export type WorkItemView = z.infer<typeof WorkItemViewSchema>;
+
+/** 创建岗位的输入；数组字段省略时由服务层补默认值 */
+export const RoleCreateInputSchema = z
+  .object({
+    name: z.string().min(1).max(100),
+    description: z.string().max(2_000).optional(),
+    scope: z.array(z.string().min(1).max(500)).max(100).optional(),
+    prohibited: z.array(z.string().min(1).max(500)).max(100).optional(),
+    defaultTools: z.array(z.string().min(1).max(100)).max(100).optional(),
+    defaultDod: z.array(z.string().min(1).max(500)).max(100).optional(),
+  })
+  .strict();
+export type RoleCreateInput = z.infer<typeof RoleCreateInputSchema>;
+
+/** 更新岗位的输入；只允许修改岗位定义，不允许改 id/版本 */
+export const RoleUpdateInputSchema = RoleCreateInputSchema.partial();
+export type RoleUpdateInput = z.infer<typeof RoleUpdateInputSchema>;
+
+/** 创建员工的输入；工作区由 daemon 按 `<dataDir>/employees/<id>/workspace` 生成 */
+export const EmployeeCreateInputSchema = z
+  .object({
+    roleId: z.string().min(1),
+    name: z.string().min(1).max(100),
+    model: z.string().min(1).max(100).optional(),
+    dataClass: DataClassViewSchema.optional(),
+    budget: BudgetLimitsViewSchema.optional(),
+  })
+  .strict();
+export type EmployeeCreateInput = z.infer<typeof EmployeeCreateInputSchema>;
+
+/** 员工卡片视图：附带岗位名、当前运行任务与今日消耗 */
+export const EmployeeViewSchema = z
+  .object({
+    id: z.string(),
+    roleId: z.string(),
+    roleName: z.string(),
+    name: z.string(),
+    status: EmployeeStatusViewSchema,
+    workspaceRoot: z.string(),
+    model: z.string(),
+    dataClass: DataClassViewSchema,
+    budget: BudgetLimitsViewSchema,
+    currentWorkItem: WorkItemViewSchema.nullable(),
+    todayUsage: BudgetUsageViewSchema,
+    createdAt: z.number().int(),
+    updatedAt: z.number().int(),
+  })
+  .strict();
+export type EmployeeView = z.infer<typeof EmployeeViewSchema>;
+
+const WorkStepViewSchema = z
+  .object({
+    id: z.string(),
+    workItemId: z.string(),
+    seq: z.number().int(),
+    kind: z.enum(["plan", "tool", "verify", "note"]),
+    status: WorkStepStatusViewSchema,
+    input: z.record(z.string(), z.unknown()),
+    output: z.record(z.string(), z.unknown()),
+    createdAt: z.number().int(),
+    startedAt: z.number().int().nullable(),
+    finishedAt: z.number().int().nullable(),
+  })
+  .strict();
+
+const ToolCallViewSchema = z
+  .object({
+    id: z.string(),
+    employeeId: z.string(),
+    workItemId: z.string(),
+    tool: z.string(),
+    inputSha256: z.string(),
+    outcome: ToolCallOutcomeViewSchema,
+    durationMs: z.number().int(),
+    error: z.string().nullable(),
+    createdAt: z.number().int(),
+  })
+  .strict();
+
+const ArtifactViewSchema = z
+  .object({
+    id: z.string(),
+    workItemId: z.string(),
+    path: z.string(),
+    sha256: z.string(),
+    kind: z.enum(["file", "diff", "report"]),
+    createdAt: z.number().int(),
+  })
+  .strict();
+
+const VerificationViewSchema = z
+  .object({
+    id: z.string(),
+    workItemId: z.string(),
+    command: z.string(),
+    exitCode: z.number().int().nullable(),
+    outputSha256: z.string().nullable(),
+    outputExcerpt: z.string(),
+    status: VerificationStatusViewSchema,
+    createdAt: z.number().int(),
+  })
+  .strict();
+
+/** 任务详情：任务 + 过程证据 + 预算，UI 不直接读数据库 */
+export const WorkItemDetailViewSchema = z
+  .object({
+    workItem: WorkItemViewSchema,
+    steps: z.array(WorkStepViewSchema),
+    toolCalls: z.array(ToolCallViewSchema),
+    artifacts: z.array(ArtifactViewSchema),
+    verifications: z.array(VerificationViewSchema),
+    budget: BudgetUsageViewSchema,
+  })
+  .strict();
+export type WorkItemDetailView = z.infer<typeof WorkItemDetailViewSchema>;
+
+/** 任务列表过滤 */
+export const WorkItemListFilterSchema = z
+  .object({
+    employeeId: z.string().optional(),
+    state: WorkItemStateViewSchema.optional(),
+    limit: z.number().int().min(1).max(500).optional(),
+  })
+  .strict();
+
 /** RPC 方法表：方法名 → 入参 / 出参 schema（供两侧类型推导与运行时校验） */
 export const RPC_METHODS = {
   "sys.hello": {
@@ -563,6 +763,76 @@ export const RPC_METHODS = {
     params: z.object({ limit: z.number().int().min(1).max(1_000) }).strict(),
     result: z.object({ lines: z.array(z.string()) }).strict(),
   },
+  // ── M4a 员工层（阶段 E）────────────────────────────────────────────
+  "role.list": {
+    params: z.object({}).strict(),
+    result: z.object({ items: z.array(RoleViewSchema) }).strict(),
+  },
+  "role.create": {
+    params: RoleCreateInputSchema,
+    result: z.object({ id: z.string() }).strict(),
+  },
+  "role.update": {
+    params: RoleUpdateInputSchema.extend({ id: z.string() }).strict(),
+    result: z.object({ ok: z.boolean() }).strict(),
+  },
+  "employee.list": {
+    params: z.object({}).strict(),
+    result: z.object({ items: z.array(EmployeeViewSchema) }).strict(),
+  },
+  "employee.create": {
+    params: EmployeeCreateInputSchema,
+    result: z.object({ id: z.string(), workspaceRoot: z.string() }).strict(),
+  },
+  "employee.get": {
+    params: z.object({ id: z.string() }).strict(),
+    result: EmployeeViewSchema.nullable(),
+  },
+  "employee.pause": {
+    params: z.object({ id: z.string() }).strict(),
+    result: z.object({ ok: z.boolean() }).strict(),
+  },
+  "employee.resume": {
+    params: z.object({ id: z.string() }).strict(),
+    result: z.object({ ok: z.boolean() }).strict(),
+  },
+  "workitem.list": {
+    params: WorkItemListFilterSchema,
+    result: z.object({ items: z.array(WorkItemViewSchema) }).strict(),
+  },
+  "workitem.create": {
+    params: z
+      .object({
+        employeeId: z.string().min(1),
+        title: z.string().min(1).max(200),
+        brief: z.string().max(20_000).optional(),
+        priority: WorkItemPriorityViewSchema.optional(),
+        dod: z.array(z.string().min(1).max(500)).max(100).optional(),
+        budget: BudgetLimitsViewSchema.optional(),
+      })
+      .strict(),
+    result: z.object({ id: z.string() }).strict(),
+  },
+  "workitem.get": {
+    params: z.object({ id: z.string() }).strict(),
+    result: WorkItemDetailViewSchema.nullable(),
+  },
+  "workitem.cancel": {
+    params: z.object({ id: z.string() }).strict(),
+    result: z.object({ ok: z.boolean() }).strict(),
+  },
+  "workitem.start": {
+    params: z.object({ id: z.string() }).strict(),
+    result: z.object({ ok: z.boolean(), state: WorkItemStateViewSchema }).strict(),
+  },
+  "verification.list": {
+    params: z.object({ workItemId: z.string() }).strict(),
+    result: z.object({ items: z.array(VerificationViewSchema) }).strict(),
+  },
+  "budget.summary": {
+    params: z.object({ workItemId: z.string() }).strict(),
+    result: z.object({ usage: BudgetUsageViewSchema, warnings: z.array(z.string()) }).strict(),
+  },
 } as const;
 
 export type RpcMethod = keyof typeof RPC_METHODS;
@@ -584,6 +854,14 @@ export const EVENTS = {
     .object({ gapStart: z.number().int(), gapEnd: z.number().int(), cause: z.string() })
     .strict(),
   "runtime.degraded": z.object({ reason: z.string() }).strict(),
+  /** 员工/任务状态变化；UI 收到后重新拉取，不把状态缓存在事件里 */
+  "workforce.changed": z
+    .object({
+      employeeId: z.string().nullable(),
+      workItemId: z.string().nullable(),
+      reason: z.enum(["role", "employee", "workitem", "execution"]),
+    })
+    .strict(),
 } as const;
 
 export type EventName = keyof typeof EVENTS;

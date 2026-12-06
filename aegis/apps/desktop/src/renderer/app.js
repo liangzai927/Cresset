@@ -81,6 +81,8 @@ const state = {
   selectedWeekdays: new Set([1]),
   /** 横幅是否被用户手动关掉 */
   bannerDismissed: false,
+  /** 员工页数据；loaded 用于避免每次切页都闪“加载中” */
+  workforce: { roles: [], employees: [], items: [], loaded: false },
 };
 
 // ── 横幅 ────────────────────────────────────────────────────────────────
@@ -2228,6 +2230,324 @@ function renderSettings(status) {
   addKv(paths, "数据库", status.dbFile);
 }
 
+// ── 员工页 ──────────────────────────────────────────────────────────────
+
+const WF_STATE_LABEL = {
+  draft: "草稿",
+  queued: "排队",
+  running: "执行中",
+  verifying: "验证中",
+  needs_approval: "待审批",
+  done: "完成",
+  failed: "失败",
+  cancelled: "已取消",
+};
+
+const WF_EMPLOYEE_STATUS_LABEL = {
+  idle: "空闲",
+  running: "执行中",
+  paused: "已暂停",
+  error: "异常",
+};
+
+/** 逗号/中文逗号/换行分隔的输入 → 去空字符串数组 */
+function parseListInput(value) {
+  return String(value ?? "")
+    .split(/[,，\n]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** 秒数 → “1m 20s”/“2h 5m” */
+function fmtDuration(seconds) {
+  const total = Math.max(0, Math.round(seconds));
+  if (total < 60) return `${total}s`;
+  if (total < 3600) return `${Math.floor(total / 60)}m ${total % 60}s`;
+  return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m`;
+}
+
+function wfBadge(label, className) {
+  return el("span", `wf-state ${className}`, label);
+}
+
+/** 填充员工/岗位下拉框；保留当前选择 */
+function fillSelect(select, items, placeholder, labelOf) {
+  const previous = select.value;
+  select.textContent = "";
+  const empty = el("option", "", placeholder);
+  empty.value = "";
+  select.appendChild(empty);
+  for (const item of items) {
+    const option = el("option", "", labelOf(item));
+    option.value = item.id;
+    select.appendChild(option);
+  }
+  if (previous && items.some((i) => i.id === previous)) select.value = previous;
+}
+
+/** 拉取员工页三份数据并渲染；失败必须横幅可见 */
+async function loadWorkforce() {
+  try {
+    const [roles, employees, items] = await Promise.all([
+      window.aegis.listRoles(),
+      window.aegis.listEmployees(),
+      window.aegis.listWorkItems({ limit: 200 }),
+    ]);
+    state.workforce.roles = roles.items;
+    state.workforce.employees = employees.items;
+    state.workforce.items = items.items;
+    state.workforce.loaded = true;
+    $("workforce-hint").textContent = "";
+    renderWorkforce();
+  } catch (err) {
+    state.workforce.loaded = true;
+    $("workforce-hint").textContent = "加载失败";
+    showBanner(`员工页加载失败：${err.message}`, "warn");
+  }
+}
+
+/** 渲染岗位、员工卡片与任务看板 */
+function renderWorkforce() {
+  const { roles, employees, items } = state.workforce;
+
+  // 岗位标签
+  const roleBox = $("workforce-roles");
+  roleBox.textContent = "";
+  for (const role of roles) {
+    const chip = el("span", "chip", role.name);
+    chip.title = [
+      role.description,
+      role.defaultTools.length ? `工具：${role.defaultTools.join(", ")}` : "",
+      role.defaultDod.length ? `DoD：${role.defaultDod.join(", ")}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    roleBox.appendChild(chip);
+  }
+  $("workforce-roles-empty").classList.toggle("hidden", roles.length > 0);
+
+  // 新建员工/任务的岗位、员工下拉
+  fillSelect($("wf-employee-role"), roles, roles.length ? "选择岗位" : "先创建岗位", (r) => r.name);
+  fillSelect($("wf-task-employee"), employees, "选择员工", (e) => `${e.name}（${e.roleName}）`);
+  $("wf-employee-role").disabled = roles.length === 0;
+  $("wf-task-employee").disabled = employees.length === 0;
+
+  // 员工卡片
+  const empList = $("workforce-employees");
+  empList.textContent = "";
+  for (const employee of employees) {
+    const li = el("li", "task-item wf-card");
+    const main = el("div", "task-main");
+    const title = el("div", "task-title");
+    title.appendChild(el("span", "", employee.name));
+    title.appendChild(el("span", "chip", employee.roleName));
+    title.appendChild(
+      wfBadge(
+        WF_EMPLOYEE_STATUS_LABEL[employee.status] ?? employee.status,
+        `wf-state-${employee.status}`,
+      ),
+    );
+    main.appendChild(title);
+
+    const meta = el("div", "wf-meta");
+    if (employee.currentWorkItem) {
+      meta.appendChild(el("span", "", `当前：${employee.currentWorkItem.title}`));
+    }
+    meta.appendChild(el("span", "", `今日 ${employee.todayUsage.tokens} tokens`));
+    meta.appendChild(el("span", "", `$${employee.todayUsage.costUsd.toFixed(3)}`));
+    meta.appendChild(el("span", "", `${employee.todayUsage.toolCalls} 次工具`));
+    meta.appendChild(el("span", "", fmtDuration(employee.todayUsage.durationS)));
+    main.appendChild(meta);
+
+    const workspace = el("div", "hint", employee.workspaceRoot);
+    main.appendChild(workspace);
+    li.appendChild(main);
+
+    const actions = el("div", "task-actions");
+    if (employee.status === "idle") {
+      const pause = el("button", "btn btn-ghost", "暂停");
+      pause.addEventListener("click", async () => {
+        pause.disabled = true;
+        try {
+          await window.aegis.pauseEmployee(employee.id);
+          await loadWorkforce();
+        } catch (err) {
+          showBanner(`暂停失败：${err.message}`, "warn");
+          pause.disabled = false;
+        }
+      });
+      actions.appendChild(pause);
+    } else if (employee.status === "paused") {
+      const resume = el("button", "btn btn-ghost", "恢复");
+      resume.addEventListener("click", async () => {
+        resume.disabled = true;
+        try {
+          await window.aegis.resumeEmployee(employee.id);
+          await loadWorkforce();
+        } catch (err) {
+          showBanner(`恢复失败：${err.message}`, "warn");
+          resume.disabled = false;
+        }
+      });
+      actions.appendChild(resume);
+    }
+    li.appendChild(actions);
+    empList.appendChild(li);
+  }
+  $("workforce-employees-empty").classList.toggle("hidden", employees.length > 0);
+
+  // 任务看板
+  const itemList = $("workforce-workitems");
+  itemList.textContent = "";
+  const employeeById = new Map(employees.map((e) => [e.id, e]));
+  for (const item of items) {
+    const li = el("li", "task-item wf-card");
+    const main = el("div", "task-main");
+    const title = el("div", "task-title");
+    title.appendChild(el("span", "", item.title));
+    title.appendChild(wfBadge(WF_STATE_LABEL[item.state] ?? item.state, `wf-state-${item.state}`));
+    if (item.priority !== "normal") {
+      title.appendChild(el("span", "chip", item.priority === "high" ? "高优先级" : "低优先级"));
+    }
+    main.appendChild(title);
+
+    const meta = el("div", "wf-meta");
+    meta.appendChild(el("span", "", employeeById.get(item.employeeId)?.name ?? item.employeeId));
+    meta.appendChild(el("span", "", `DoD：${item.dod.length ? item.dod.join(", ") : "未设置"}`));
+    main.appendChild(meta);
+    if (item.lastError) main.appendChild(el("div", "wf-error", item.lastError));
+    li.appendChild(main);
+
+    const actions = el("div", "task-actions");
+    if (item.state === "draft" || item.state === "queued") {
+      const start = el("button", "btn btn-primary", "开始");
+      start.addEventListener("click", async () => {
+        start.disabled = true;
+        try {
+          await window.aegis.startWorkItem(item.id);
+          showToast("任务已启动");
+          await loadWorkforce();
+        } catch (err) {
+          showBanner(`启动失败：${err.message}`, "warn");
+          start.disabled = false;
+        }
+      });
+      actions.appendChild(start);
+
+      const cancel = el("button", "btn btn-ghost", "取消");
+      cancel.addEventListener("click", async () => {
+        cancel.disabled = true;
+        try {
+          await window.aegis.cancelWorkItem(item.id);
+          await loadWorkforce();
+        } catch (err) {
+          showBanner(`取消失败：${err.message}`, "warn");
+          cancel.disabled = false;
+        }
+      });
+      actions.appendChild(cancel);
+    }
+    const detail = el("button", "btn btn-ghost", "详情");
+    detail.addEventListener("click", () => void openWorkforceDetail(item.id));
+    actions.appendChild(detail);
+    li.appendChild(actions);
+    itemList.appendChild(li);
+  }
+  $("workforce-workitems-empty").classList.toggle("hidden", items.length > 0);
+}
+
+/** 展示任务详情：步骤、工具调用、验证证据、产物、预算 */
+async function openWorkforceDetail(id) {
+  const box = $("workforce-detail");
+  box.classList.remove("hidden");
+  box.textContent = "加载中…";
+  try {
+    const detail = await window.aegis.getWorkItem(id);
+    if (!detail) {
+      box.textContent = "任务不存在";
+      return;
+    }
+    const item = detail.workItem;
+    box.textContent = "";
+
+    const head = el("div", "wf-detail-head");
+    head.appendChild(el("h2", "", item.title));
+    head.appendChild(wfBadge(WF_STATE_LABEL[item.state] ?? item.state, `wf-state-${item.state}`));
+    head.appendChild(el("div", "spacer"));
+    const close = el("button", "btn btn-ghost", "关闭");
+    close.addEventListener("click", () => box.classList.add("hidden"));
+    head.appendChild(close);
+    box.appendChild(head);
+
+    const kv = el("dl", "kv");
+    const add = (k, v) => {
+      kv.appendChild(el("dt", "", k));
+      kv.appendChild(el("dd", "", v));
+    };
+    add("任务 ID", item.id);
+    add("员工", item.employeeId);
+    add("优先级", item.priority);
+    add("DoD", item.dod.join(", ") || "未设置");
+    add("创建", fmtDateTime(item.createdAt));
+    add("开始", item.startedAt ? fmtDateTime(item.startedAt) : "未开始");
+    add("结束", item.finishedAt ? fmtDateTime(item.finishedAt) : "未结束");
+    add(
+      "预算消耗",
+      `${detail.budget.tokens} tokens · $${detail.budget.costUsd.toFixed(3)} · ${detail.budget.toolCalls} 次工具 · ${fmtDuration(detail.budget.durationS)}`,
+    );
+    box.appendChild(kv);
+    if (item.lastError) box.appendChild(el("div", "wf-error", item.lastError));
+
+    const section = (title, rows) => {
+      const wrap = el("div", "wf-evidence");
+      wrap.appendChild(el("h3", "", title));
+      if (rows.length === 0) wrap.appendChild(el("p", "hint", "（无）"));
+      for (const row of rows) wrap.appendChild(row);
+      box.appendChild(wrap);
+    };
+
+    section(
+      `步骤（${detail.steps.length}）`,
+      detail.steps.map((step) => {
+        const row = el("div", "hint");
+        row.textContent = `#${step.seq} ${step.kind} · ${step.status}`;
+        if (Object.keys(step.output).length > 0) {
+          const pre = el("pre", "", JSON.stringify(step.output, null, 2).slice(0, 2000));
+          row.appendChild(pre);
+        }
+        return row;
+      }),
+    );
+
+    section(
+      `工具调用（${detail.toolCalls.length}）`,
+      detail.toolCalls.map((call) => {
+        const row = el("div", "hint");
+        row.textContent = `${call.tool} · ${call.outcome} · ${call.durationMs}ms`;
+        if (call.error) row.appendChild(el("div", "wf-error", call.error));
+        return row;
+      }),
+    );
+
+    section(
+      `验证证据（${detail.verifications.length}）`,
+      detail.verifications.map((v) => {
+        const row = el("div", "hint");
+        row.textContent = `${v.command} · ${v.status} · exit=${v.exitCode ?? "-"}`;
+        if (v.outputExcerpt) row.appendChild(el("pre", "", v.outputExcerpt));
+        return row;
+      }),
+    );
+
+    section(
+      `产物（${detail.artifacts.length}）`,
+      detail.artifacts.map((a) => el("div", "hint", `${a.kind} · ${a.path} · ${a.sha256.slice(0, 12)}`)),
+    );
+  } catch (err) {
+    box.textContent = `详情加载失败：${err.message}`;
+  }
+}
+
 // ── 标签页切换 ──────────────────────────────────────────────────────────
 
 function switchTab(name) {
@@ -2240,6 +2560,7 @@ function switchTab(name) {
   }
   // 切到某个页时按需拉数据（避免启动时全部请求）
   if (name === "history") void refreshHistory();
+  if (name === "workforce") void loadWorkforce();
   if (name === "settings") {
     void refreshStatus();
     void loadAutostart();
@@ -2262,6 +2583,75 @@ function switchTab(name) {
 for (const tab of document.querySelectorAll(".tab")) {
   tab.addEventListener("click", () => switchTab(tab.dataset.tab));
 }
+
+// 员工层事件：daemon 在任务状态变化时广播；只在员工页刷新，避免打扰其他页
+window.aegis.onWorkforceChanged(() => {
+  if (state.tab === "workforce") void loadWorkforce();
+});
+
+$("btn-refresh-workforce").addEventListener("click", () => void loadWorkforce());
+$("btn-new-role").addEventListener("click", () => {
+  $("role-form-wrap").classList.toggle("hidden");
+});
+$("btn-cancel-role").addEventListener("click", () => $("role-form-wrap").classList.add("hidden"));
+$("btn-new-employee").addEventListener("click", () => {
+  $("employee-form-wrap").classList.toggle("hidden");
+});
+$("btn-cancel-employee").addEventListener("click", () =>
+  $("employee-form-wrap").classList.add("hidden"),
+);
+
+$("role-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await window.aegis.createRole({
+      name: $("wf-role-name").value.trim(),
+      description: $("wf-role-description").value.trim(),
+      defaultTools: parseListInput($("wf-role-tools").value),
+      defaultDod: parseListInput($("wf-role-dod").value),
+    });
+    $("role-form").reset();
+    $("role-form-wrap").classList.add("hidden");
+    showToast("岗位已创建");
+    await loadWorkforce();
+  } catch (err) {
+    showBanner(`创建岗位失败：${err.message}`, "warn");
+  }
+});
+
+$("employee-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const result = await window.aegis.createEmployee({
+      roleId: $("wf-employee-role").value,
+      name: $("wf-employee-name").value.trim(),
+    });
+    $("employee-form").reset();
+    $("employee-form-wrap").classList.add("hidden");
+    showToast(`员工已创建：${result.workspaceRoot}`);
+    await loadWorkforce();
+  } catch (err) {
+    showBanner(`创建员工失败：${err.message}`, "warn");
+  }
+});
+
+$("workforce-task-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await window.aegis.createWorkItem({
+      employeeId: $("wf-task-employee").value,
+      title: $("wf-task-title").value.trim(),
+      brief: $("wf-task-brief").value.trim(),
+      priority: $("wf-task-priority").value,
+      dod: parseListInput($("wf-task-dod").value),
+    });
+    $("workforce-task-form").reset();
+    showToast("任务已创建");
+    await loadWorkforce();
+  } catch (err) {
+    showBanner(`创建任务失败：${err.message}`, "warn");
+  }
+});
 
 // ── 新建提醒对话框 ──────────────────────────────────────────────────────
 
@@ -2818,7 +3208,7 @@ $("wizard-next").addEventListener("click", async (e) => {
 async function init() {
   // 初始页签可由 `?tab=history` 指定（深链接与截图测试共用这条通道）
   const initial = new URLSearchParams(location.search).get("tab");
-  if (initial && ["tasks", "history", "settings"].includes(initial)) {
+  if (initial && ["tasks", "history", "workforce", "settings"].includes(initial)) {
     switchTab(initial);
   }
 
@@ -2837,6 +3227,14 @@ async function init() {
   setInterval(() => {
     void refreshStatus();
   }, 15_000);
+  // 员工页有运行中任务时每秒级刷新一次；事件丢失（例如重连）也不会让界面卡住。
+  setInterval(() => {
+    if (state.tab !== "workforce") return;
+    const active = state.workforce.items.some((i) =>
+      ["queued", "running", "verifying"].includes(i.state),
+    );
+    if (active) void loadWorkforce();
+  }, 3_000);
 }
 
 void init();

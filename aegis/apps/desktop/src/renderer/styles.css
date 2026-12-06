@@ -1337,3 +1337,115 @@ dialog::backdrop {
   color: var(--text-dim);
   padding: 2px 0 0;
 }
+
+/* ── 员工页 ──────────────────────────────────────────────────────────── */
+
+.form-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  grid-column: 1 / -1;
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  background: var(--bg);
+}
+
+.wf-card {
+  align-items: flex-start;
+}
+
+.wf-card .task-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wf-meta {
+  color: var(--text-dim);
+  font-size: 11.5px;
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wf-state {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text-dim) 18%, transparent);
+  color: var(--text-dim);
+}
+
+.wf-state-running,
+.wf-state-verifying {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+.wf-state-done,
+.wf-state-idle {
+  background: color-mix(in srgb, var(--ok) 18%, transparent);
+  color: var(--ok);
+}
+
+.wf-state-needs_approval,
+.wf-state-paused,
+.wf-state-queued {
+  background: color-mix(in srgb, var(--warn) 20%, transparent);
+  color: var(--warn);
+}
+
+.wf-state-failed,
+.wf-state-error,
+.wf-state-cancelled {
+  background: color-mix(in srgb, var(--err) 16%, transparent);
+  color: var(--err);
+}
+
+.wf-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wf-detail-head .spacer {
+  flex: 1;
+}
+
+.wf-evidence {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.wf-evidence pre {
+  margin: 4px 0 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.wf-error {
+  color: var(--err);
+  font-size: 12px;
+  margin-top: 4px;
+}

@@ -410,6 +410,173 @@ export interface MonitorStatusItem {
   running: boolean;
 }
 
+/** 员工层 IPC 视图（与 ipc-contract 的 schema 同形，这里只取界面需要的字段） */
+export type WorkforceRole = {
+  id: string;
+  name: string;
+  description: string;
+  scope: string[];
+  prohibited: string[];
+  defaultTools: string[];
+  defaultDod: string[];
+  version: number;
+  createdAt: number;
+  updatedAt: number;
+};
+
+/** 员工卡片视图：岗位名、状态、当前任务与今日用量。 */
+export type WorkforceEmployee = {
+  id: string;
+  roleId: string;
+  roleName: string;
+  name: string;
+  status: "idle" | "running" | "paused" | "error";
+  workspaceRoot: string;
+  model: string;
+  dataClass: "L0" | "L1" | "L2" | "L3";
+  budget: WorkforceBudgetLimits;
+  currentWorkItem: WorkforceWorkItem | null;
+  todayUsage: WorkforceBudgetUsage;
+  createdAt: number;
+  updatedAt: number;
+};
+
+/** 预算上限视图；null 表示该维度不限制。 */
+export type WorkforceBudgetLimits = {
+  maxTokens: number | null;
+  maxCostUsd: number | null;
+  maxDurationS: number | null;
+  maxToolCalls: number | null;
+};
+
+/** 预算用量视图，单位与上限一致。 */
+export type WorkforceBudgetUsage = {
+  tokens: number;
+  costUsd: number;
+  durationS: number;
+  toolCalls: number;
+};
+
+/** 任务看板视图；状态与优先级来自共享契约。 */
+export type WorkforceWorkItem = {
+  id: string;
+  employeeId: string;
+  title: string;
+  brief: string;
+  state: "draft" | "queued" | "running" | "verifying" | "needs_approval" | "done" | "failed" | "cancelled";
+  priority: "low" | "normal" | "high";
+  dod: string[];
+  budget: WorkforceBudgetLimits;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  lastError: string | null;
+  updatedAt: number;
+};
+
+/** 任务步骤视图：计划、工具、验证或备注。 */
+export type WorkforceWorkStep = {
+  id: string;
+  workItemId: string;
+  seq: number;
+  kind: "plan" | "tool" | "verify" | "note";
+  status: "pending" | "running" | "succeeded" | "failed" | "skipped";
+  input: Record<string, unknown>;
+  output: Record<string, unknown>;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+};
+
+/** 工具调用证据；只含输入哈希，不含参数原文。 */
+export type WorkforceToolCall = {
+  id: string;
+  employeeId: string;
+  workItemId: string;
+  tool: string;
+  inputSha256: string;
+  outcome: "success" | "denied" | "timeout" | "error";
+  durationMs: number;
+  error: string | null;
+  createdAt: number;
+};
+
+/** 任务产物视图：工作区相对路径与内容哈希。 */
+export type WorkforceArtifact = {
+  id: string;
+  workItemId: string;
+  path: string;
+  sha256: string;
+  kind: "file" | "diff" | "report";
+  createdAt: number;
+};
+
+/** DoD 验证证据：命令、退出码与输出摘要。 */
+export type WorkforceVerification = {
+  id: string;
+  workItemId: string;
+  command: string;
+  exitCode: number | null;
+  outputSha256: string | null;
+  outputExcerpt: string;
+  status: "passed" | "failed" | "skipped";
+  createdAt: number;
+};
+
+/** 任务详情聚合：任务、步骤、工具、产物、验证与预算。 */
+export type WorkforceWorkItemDetail = {
+  workItem: WorkforceWorkItem;
+  steps: WorkforceWorkStep[];
+  toolCalls: WorkforceToolCall[];
+  artifacts: WorkforceArtifact[];
+  verifications: WorkforceVerification[];
+  budget: WorkforceBudgetUsage;
+};
+
+/** 任务预算摘要：当前用量与 80% 软阈值告警。 */
+export type WorkforceBudgetSummary = {
+  usage: WorkforceBudgetUsage;
+  warnings: string[];
+};
+
+/** 创建岗位的界面入参。 */
+export type CreateRolePayload = {
+  name: string;
+  description?: string;
+  scope?: string[];
+  prohibited?: string[];
+  defaultTools?: string[];
+  defaultDod?: string[];
+};
+
+/** 更新岗位的界面入参；必须带 id。 */
+export type UpdateRolePayload = Partial<CreateRolePayload> & { id: string };
+
+/** 创建员工的界面入参；工作区由 daemon 生成。 */
+export type CreateEmployeePayload = {
+  roleId: string;
+  name: string;
+  model?: string;
+  dataClass?: "L0" | "L1" | "L2" | "L3";
+  budget?: WorkforceBudgetLimits;
+};
+
+/** 创建任务的界面入参；DoD 为空时继承岗位默认值。 */
+export type CreateWorkItemPayload = {
+  employeeId: string;
+  title: string;
+  brief?: string;
+  priority?: "low" | "normal" | "high";
+  dod?: string[];
+};
+
+/** 任务列表过滤条件。 */
+export type WorkforceListFilter = {
+  employeeId?: string;
+  state?: WorkforceWorkItem["state"];
+  limit?: number;
+};
+
 /** 导出备份的结果：取消与成功用可辨识联合，避免 UI 把取消当失败 */
 export type BackupExportResult =
   | { canceled: true }
@@ -441,6 +608,28 @@ export interface DesktopApi {
 
   pauseAll(): Promise<{ ok: boolean }>;
   resumeAll(): Promise<{ ok: boolean }>;
+
+  listRoles(): Promise<{ items: WorkforceRole[] }>;
+  createRole(payload: CreateRolePayload): Promise<{ id: string }>;
+  updateRole(payload: UpdateRolePayload): Promise<{ ok: boolean }>;
+
+  listEmployees(): Promise<{ items: WorkforceEmployee[] }>;
+  createEmployee(payload: CreateEmployeePayload): Promise<{ id: string; workspaceRoot: string }>;
+  pauseEmployee(id: string): Promise<{ ok: boolean }>;
+  resumeEmployee(id: string): Promise<{ ok: boolean }>;
+
+  listWorkItems(filter?: WorkforceListFilter): Promise<{ items: WorkforceWorkItem[] }>;
+  createWorkItem(payload: CreateWorkItemPayload): Promise<{ id: string }>;
+  getWorkItem(id: string): Promise<WorkforceWorkItemDetail | null>;
+  startWorkItem(id: string): Promise<{ ok: boolean; state: WorkforceWorkItem["state"] }>;
+  cancelWorkItem(id: string): Promise<{ ok: boolean }>;
+  listVerifications(workItemId: string): Promise<{ items: WorkforceVerification[] }>;
+  getBudgetSummary(workItemId: string): Promise<WorkforceBudgetSummary>;
+
+  /** 员工/任务/执行状态变化；返回取消订阅函数 */
+  onWorkforceChanged(
+    cb: (event: { employeeId: string | null; workItemId: string | null }) => void,
+  ): () => void;
 
   checkUpdate(): Promise<UpdateInfo>;
   /** 读取天气设置 */
