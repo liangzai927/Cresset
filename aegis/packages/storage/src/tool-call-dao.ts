@@ -122,4 +122,10 @@ export class ToolCallDao {
     );
     return row?.total ?? 0;
   }
+
+  /** 删除一个任务的工具调用记录；重试开始新尝试时使用，预算流水不受影响 */
+  deleteByWorkItem(workItemId: string): number {
+    const result = this.#db.prepare("DELETE FROM tool_call WHERE work_item_id = ?").run(workItemId);
+    return Number(result.changes);
+  }
 }

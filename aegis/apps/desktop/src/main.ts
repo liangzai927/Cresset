@@ -73,6 +73,7 @@ import type {
   UpdateRolePayload,
   UpdateTaskPayload,
   WeatherSettings,
+  WorkforceApproval,
   WorkforceBudgetSummary,
   WorkforceEmployee,
   WorkforceListFilter,
@@ -864,6 +865,26 @@ async function ipcStartWorkItem(id: string): Promise<{ ok: boolean; state: Workf
 async function ipcCancelWorkItem(id: string): Promise<{ ok: boolean }> {
   const client = await ensureClient();
   return (await client.call("workitem.cancel", { id })) as { ok: boolean };
+}
+
+async function ipcRetryWorkItem(id: string): Promise<{ ok: boolean; state: WorkforceWorkItem["state"] }> {
+  const client = await ensureClient();
+  return (await client.call("workitem.retry", { id })) as {
+    ok: boolean;
+    state: WorkforceWorkItem["state"];
+  };
+}
+
+async function ipcListApprovals(workItemId?: string): Promise<{ items: WorkforceApproval[] }> {
+  const client = await ensureClient();
+  return (await client.call("approval.list", workItemId ? { workItemId } : {})) as {
+    items: WorkforceApproval[];
+  };
+}
+
+async function ipcResolveApproval(id: string, decision: "approved" | "rejected"): Promise<WorkforceApproval> {
+  const client = await ensureClient();
+  return (await client.call("approval.resolve", { id, decision })) as WorkforceApproval;
 }
 
 async function ipcListVerifications(workItemId: string): Promise<{ items: WorkforceVerification[] }> {
@@ -1769,6 +1790,18 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     "aegis:workforce:workitems:cancel",
     wrap((id: string) => ipcCancelWorkItem(id)),
+  );
+  ipcMain.handle(
+    "aegis:workforce:workitems:retry",
+    wrap((id: string) => ipcRetryWorkItem(id)),
+  );
+  ipcMain.handle(
+    "aegis:workforce:approvals:list",
+    wrap((workItemId?: string) => ipcListApprovals(workItemId)),
+  );
+  ipcMain.handle(
+    "aegis:workforce:approvals:resolve",
+    wrap((p: { id: string; decision: "approved" | "rejected" }) => ipcResolveApproval(p.id, p.decision)),
   );
   ipcMain.handle(
     "aegis:workforce:verifications:list",

@@ -150,4 +150,16 @@ export class WorkStepDao {
       .run(next, JSON.stringify(output), at, id).changes;
     return changes === 0 ? null : this.getById(id);
   }
+
+  /**
+   * 删除一个任务的全部步骤；只用于“重试开始新尝试”。
+   *
+   * 步骤是过程证据，不参与预算汇总；旧尝试的证据在重试时清空，
+   * 避免 `work_step` 里两次尝试的 seq 交叉，也避免 UI 把旧失败步骤
+   * 当成本次执行的一部分。
+   */
+  deleteByWorkItem(workItemId: string): number {
+    const result = this.#db.prepare("DELETE FROM work_step WHERE work_item_id = ?").run(workItemId);
+    return Number(result.changes);
+  }
 }

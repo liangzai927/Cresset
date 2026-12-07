@@ -11,6 +11,7 @@
  */
 import type { BudgetLimits } from "@aegis/contracts";
 import { z } from "zod";
+import { ApprovalError } from "../bootstrap/approval-service.js";
 import type { WorkforceRuntime } from "../bootstrap/workforce-runtime.js";
 import { WorkforceError } from "../bootstrap/workforce-service.js";
 import { WorkspaceError } from "../bootstrap/workspace-service.js";
@@ -115,6 +116,9 @@ function toRpcError(err: unknown, fail: MethodFailure): unknown {
   if (err instanceof WorkspaceError) {
     return fail(E_INVALID_PARAMS, `${err.code}: ${err.message}`);
   }
+  if (err instanceof ApprovalError) {
+    return fail(E_INVALID_PARAMS, `${err.code}: ${err.message}`);
+  }
   if (err instanceof z.ZodError) {
     return fail(E_INVALID_PARAMS, `参数不合法：${err.issues.map((i) => i.message).join("；")}`);
   }
@@ -212,6 +216,11 @@ export function createWorkforceMethods(
       runtime.cancelWorkItem(p.id);
       return { ok: true };
     }, fail),
+    "workitem.retry": wrap(async (params) => {
+      const p = parse(z.object({ id: z.string().min(1) }).strict(), params, fail);
+      const item = runtime.retryWorkItem(p.id);
+      return { ok: true, state: item.state };
+    }, fail),
     "workitem.start": wrap(async (params) => {
       const p = parse(z.object({ id: z.string().min(1) }).strict(), params, fail);
       return runtime.startWorkItem(p.id);
@@ -223,6 +232,23 @@ export function createWorkforceMethods(
     "budget.summary": wrap(async (params) => {
       const p = parse(z.object({ workItemId: z.string().min(1) }).strict(), params, fail);
       return runtime.budgetSummary(p.workItemId);
+    }, fail),
+    "approval.list": wrap(async (params) => {
+      const p = parse(z.object({ workItemId: z.string().min(1).optional() }).strict(), params, fail);
+      return { items: runtime.listApprovals(p.workItemId) };
+    }, fail),
+    "approval.resolve": wrap(async (params) => {
+      const p = parse(
+        z
+          .object({
+            id: z.string().min(1),
+            decision: z.enum(["approved", "rejected"]),
+          })
+          .strict(),
+        params,
+        fail,
+      );
+      return runtime.resolveApproval(p.id, p.decision);
     }, fail),
   };
 }

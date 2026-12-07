@@ -117,11 +117,17 @@ export class VerificationDao {
   /**
    * 任务是否拥有完整的通过证据：至少一条记录，且不存在非 passed 记录。
    *
-   * 只看"最近一批"会需要 batch 字段；阶段 D 不做重试，因此按全部记录判定。
-   * 阶段 F 引入重试时，应改为按 attempt 分组，而不是放宽这里的约束。
+   * 重试会先删除旧尝试的验证记录（`deleteByWorkItem`），因此这里仍按
+   * 全部记录判定；预算流水跨尝试累计，不受影响。
    */
   hasCompletePass(workItemId: string): boolean {
     const rows = this.listByWorkItem(workItemId);
     return rows.length > 0 && rows.every((row) => row.status === "passed");
+  }
+
+  /** 删除一个任务的验证记录；重试开始新尝试时使用 */
+  deleteByWorkItem(workItemId: string): number {
+    const result = this.#db.prepare("DELETE FROM verification WHERE work_item_id = ?").run(workItemId);
+    return Number(result.changes);
   }
 }

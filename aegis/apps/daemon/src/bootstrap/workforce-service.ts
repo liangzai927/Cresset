@@ -234,6 +234,13 @@ export class WorkforceService {
   queueWorkItem(id: string): WorkItem {
     return this.#db.transaction(() => {
       const item = this.#requireWorkItem(id);
+      // failed → queued 只属于显式重试；普通入队仍只接受 draft。
+      if (item.state !== "draft") {
+        throw new WorkforceError(
+          "INVALID_TRANSITION",
+          `工作项不能从 ${item.state} 迁移到 queued（重试请走 retryWorkItem）`,
+        );
+      }
       this.#assertWorkItemTransition(item.state, "queued");
       const moved = this.#workItems.transitionState(id, item.state, "queued");
       if (!moved) throw this.#conflict("工作项状态已被其他操作改变，入队失败");
@@ -382,7 +389,7 @@ export class WorkforceService {
   /**
    * 因等待人工审批挂起（running → needs_approval）。
    *
-   * 阶段 D 只负责挂起并释放员工；审批决议、恢复与持久化在阶段 F。
+   * 审批决议与恢复由阶段 F 的 ApprovalService/运行时负责。
    * 原因写进 `last_error` 仅作为界面可见说明，不代表任务失败。
    */
   pauseForApproval(id: string, rawReason: string): WorkItem {
@@ -403,6 +410,53 @@ export class WorkforceService {
       if (!moved) throw this.#conflict("工作项状态已被其他操作改变，挂起审批失败");
 
       this.#employees.transitionStatus(item.employeeId, "running", "idle");
+      return moved;
+    });
+  }
+
+  /**
+   * 审批通过后从 needs_approval 恢复到 running。
+   *
+   * 员工必须仍在 idle 才能恢复；如果用户在等待审批期间暂停了员工，
+   * 本次恢复失败，任务保持 needs_approval，由用户先恢复员工再审批。
+   * 审批等待本身不消耗员工配额，恢复后才继续执行。
+   */
+  resumeForApproval(id: string): WorkItem {
+    return this.#db.transaction(() => {
+      const item = this.#requireWorkItem(id);
+      this.#assertWorkItemTransition(item.state, "running");
+      const employeeMoved = this.#employees.transitionStatus(item.employeeId, "idle", "running");
+      if (!employeeMoved) {
+        throw new WorkforceError("INVALID_TRANSITION", "员工不在 idle，无法恢复审批任务");
+      }
+      const moved = this.#workItems.transitionState(id, item.state, "running", {
+        lastError: null,
+      });
+      if (!moved) throw this.#conflict("工作项状态已被其他操作改变，恢复审批任务失败");
+      return moved;
+    });
+  }
+
+  /**
+   * 失败任务重试：failed → queued。
+   *
+   * 只做状态迁移；旧步骤/工具调用/验证记录由运行时在同一个事务里清理。
+   * 预算流水与产物保留：预算必须跨尝试累计，产物是已经发生的副作用，
+   * 不能假装没发生。
+   */
+  retryWorkItem(id: string, clearEvidence?: () => void): WorkItem {
+    return this.#db.transaction(() => {
+      const item = this.#requireWorkItem(id);
+      this.#assertWorkItemTransition(item.state, "queued");
+      const moved = this.#workItems.transitionState(id, item.state, "queued", {
+        startedAt: null,
+        finishedAt: null,
+        lastError: null,
+      });
+      if (!moved) throw this.#conflict("工作项状态已被其他操作改变，重试失败");
+      // 清理旧过程证据与旧 pending 审批必须和状态迁移同事务；回调由运行时提供，
+      // 避免 storage 反向依赖 daemon 的 DAO 组合。
+      clearEvidence?.();
       return moved;
     });
   }

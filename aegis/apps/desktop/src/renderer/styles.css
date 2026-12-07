@@ -1449,3 +1449,19 @@ dialog::backdrop {
   font-size: 12px;
   margin-top: 4px;
 }
+
+.wf-approval {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.wf-approval:last-child {
+  border-bottom: none;
+}
+
+.wf-approval .hint {
+  flex: 1;
+}

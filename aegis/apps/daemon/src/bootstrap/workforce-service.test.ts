@@ -240,12 +240,14 @@ describe("工作项状态机", () => {
     expect(service.getWorkItem(id)?.state).toBe("running");
   });
 
-  it("终态没有后续迁移", () => {
+  it("终态不能回退；failed 只能走显式重试回到 queued", () => {
     const id = makeItem();
     service.queueWorkItem(id);
     service.startWorkItem(id);
     service.failWorkItem(id, "失败");
     expectCode(() => service.cancelWorkItem(id), "INVALID_TRANSITION");
+    expectCode(() => service.queueWorkItem(id), "INVALID_TRANSITION");
+    expect(service.retryWorkItem(id).state).toBe("queued");
     expectCode(() => service.queueWorkItem(id), "INVALID_TRANSITION");
   });
 

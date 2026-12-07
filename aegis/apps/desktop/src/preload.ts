@@ -57,6 +57,7 @@ import type {
   UpdateRolePayload,
   UpdateTaskPayload,
   WeatherSettings,
+  WorkforceApproval,
   WorkforceBudgetSummary,
   WorkforceEmployee,
   WorkforceListFilter,
@@ -133,6 +134,17 @@ function buildApi(): DesktopApi {
       }>,
     cancelWorkItem: (id: string) =>
       ipcRenderer.invoke("aegis:workforce:workitems:cancel", id) as Promise<{ ok: boolean }>,
+    retryWorkItem: (id: string) =>
+      ipcRenderer.invoke("aegis:workforce:workitems:retry", id) as Promise<{
+        ok: boolean;
+        state: WorkforceWorkItem["state"];
+      }>,
+    listApprovals: (workItemId?: string) =>
+      ipcRenderer.invoke("aegis:workforce:approvals:list", workItemId) as Promise<{
+        items: WorkforceApproval[];
+      }>,
+    resolveApproval: (id: string, decision: "approved" | "rejected") =>
+      ipcRenderer.invoke("aegis:workforce:approvals:resolve", id, decision) as Promise<WorkforceApproval>,
     listVerifications: (workItemId: string) =>
       ipcRenderer.invoke("aegis:workforce:verifications:list", workItemId) as Promise<{
         items: WorkforceVerification[];

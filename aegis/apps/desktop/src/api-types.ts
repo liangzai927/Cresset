@@ -523,13 +523,26 @@ export type WorkforceVerification = {
   createdAt: number;
 };
 
-/** 任务详情聚合：任务、步骤、工具、产物、验证与预算。 */
+/** 写文件审批视图；risk 用于界面解释为什么要人工确认。 */
+export type WorkforceApproval = {
+  id: string;
+  workItemId: string;
+  action: string;
+  risk: "low" | "medium" | "high";
+  status: "pending" | "approved" | "rejected" | "expired";
+  requestedAt: number;
+  resolvedAt: number | null;
+  resolvedBy: string | null;
+};
+
+/** 任务详情聚合：任务、步骤、工具、产物、验证、审批与预算。 */
 export type WorkforceWorkItemDetail = {
   workItem: WorkforceWorkItem;
   steps: WorkforceWorkStep[];
   toolCalls: WorkforceToolCall[];
   artifacts: WorkforceArtifact[];
   verifications: WorkforceVerification[];
+  approvals: WorkforceApproval[];
   budget: WorkforceBudgetUsage;
 };
 
@@ -623,6 +636,9 @@ export interface DesktopApi {
   getWorkItem(id: string): Promise<WorkforceWorkItemDetail | null>;
   startWorkItem(id: string): Promise<{ ok: boolean; state: WorkforceWorkItem["state"] }>;
   cancelWorkItem(id: string): Promise<{ ok: boolean }>;
+  retryWorkItem(id: string): Promise<{ ok: boolean; state: WorkforceWorkItem["state"] }>;
+  listApprovals(workItemId?: string): Promise<{ items: WorkforceApproval[] }>;
+  resolveApproval(id: string, decision: "approved" | "rejected"): Promise<WorkforceApproval>;
   listVerifications(workItemId: string): Promise<{ items: WorkforceVerification[] }>;
   getBudgetSummary(workItemId: string): Promise<WorkforceBudgetSummary>;
 

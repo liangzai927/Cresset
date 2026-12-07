@@ -53,8 +53,16 @@ export interface PlannerContext {
 /** 计划生成器；阶段 E 可把它接到 LLM，测试里用固定计划 */
 export type Planner = (context: PlannerContext) => ExecutionPlan | Promise<ExecutionPlan>;
 
-/** 执行状态；needs_approval 是挂起而不是失败 */
-export type ExecutionStatus = "done" | "failed" | "needs_approval";
+/** 执行状态；needs_approval 是挂起，cancelled 是外部取消，都不是失败 */
+export type ExecutionStatus = "done" | "failed" | "needs_approval" | "cancelled";
+
+/** 执行器被外部取消；运行时据此区分“取消”与“异常失败” */
+export class ExecutionCancelledError extends Error {
+  constructor(message = "任务已被取消") {
+    super(message);
+    this.name = "ExecutionCancelledError";
+  }
+}
 
 /** 一次执行的结果；调用方据此刷新 UI / 写通知 */
 export interface ExecutionResult {
@@ -169,7 +177,7 @@ export class ExecutionLoop {
    * 进入前必须是 queued；调用方（阶段 E 的 IPC）负责先入队。执行中产生的一切
    * 异常都转成 failed，并把员工放回 idle，绝不留下 running 的半截任务。
    */
-  async run(workItemId: string): Promise<ExecutionResult> {
+  async run(workItemId: string, signal?: AbortSignal): Promise<ExecutionResult> {
     const initial = this.#workforce.getWorkItem(workItemId);
     if (!initial) {
       throw new Error(`工作项不存在：${workItemId}`);
@@ -190,6 +198,7 @@ export class ExecutionLoop {
       const limits = this.#budget.resolveLimits(start.employee.budget, start.workItem.budget);
 
       this.#checkBudget(limits, workItemId, undefined);
+      this.#throwIfAborted(signal);
 
       const planStep = this.#workSteps.create({
         workItemId,
@@ -212,6 +221,7 @@ export class ExecutionLoop {
 
       const broker = this.#runtime.brokerFor(context);
       for (const [index, step] of plan.steps.entries()) {
+        this.#throwIfAborted(signal);
         this.#checkBudget(limits, workItemId, { toolCalls: 1 });
         const stepRecord = this.#workSteps.create({
           workItemId,
@@ -223,6 +233,7 @@ export class ExecutionLoop {
         activeStepId = stepRecord.id;
 
         const result = await broker.execute(step.tool, step.args);
+        this.#throwIfAborted(signal);
         this.#recordToolCall(start.employee.id, workItemId, step.tool, step.args, result);
         this.#budget.record({
           employeeId: start.employee.id,
@@ -264,6 +275,7 @@ export class ExecutionLoop {
         }
       }
 
+      this.#throwIfAborted(signal);
       this.#checkBudget(limits, workItemId, undefined);
       this.#workforce.beginVerification(workItemId);
       const verifier = this.#runtime.verificationFor(context);
@@ -319,6 +331,10 @@ export class ExecutionLoop {
         }
       }
       const current = this.#workforce.getWorkItem(workItemId);
+      if (current?.state === "cancelled") {
+        // 取消是用户/运行时的显式意图，不再把任务改写成 failed。
+        return { status: "cancelled", workItem: current, plan, verification, error: null };
+      }
       if (current && (current.state === "running" || current.state === "verifying")) {
         try {
           const failedItem = this.#workforce.failWorkItem(workItemId, reason);
@@ -335,6 +351,11 @@ export class ExecutionLoop {
       }
       return { status: "failed", workItem: current ?? initial, plan, verification, error: reason };
     }
+  }
+
+  /** 取消检查；放在每个可能阻塞的边界，命令/计划本身的阻塞由调用方超时兜底 */
+  #throwIfAborted(signal: AbortSignal | undefined): void {
+    if (signal?.aborted) throw new ExecutionCancelledError();
   }
 
   #context(workItem: WorkItem, employee: Employee): PlannerContext {

@@ -195,6 +195,10 @@ export async function runDaemon(opts: RunDaemonOptions): Promise<RunningDaemon> 
     planner: createLlmPlanner(llmService),
     log: (event, detail) => log("info", event, detail),
   });
+  // 阶段 F：进程重启后 running/verifying/needs_approval 已没有执行器或 waiter，
+  // 在对外提供 IPC 之前统一收口为 failed，避免 UI 显示永远不动的任务。
+  const recovered = workforceRuntime.recoverInterrupted();
+  if (recovered > 0) log("info", "workforce.recovered_on_startup", { count: recovered });
   audit.record(
     {
       actor: "daemon",

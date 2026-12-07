@@ -10,9 +10,10 @@
  * 模块划分：db（打开/迁移）· blobs（内容寻址）· task-dao · occurrence-dao ·
  *           notification-dao · outbox-dao · audit-repo · role-dao ·
  *           employee-dao · work-item-dao · work-step-dao · tool-call-dao ·
- *           artifact-dao · verification-dao · budget-ledger-dao
+ *           artifact-dao · verification-dao · approval-dao · budget-ledger-dao
  */
 
+export * from "./approval-dao.js";
 export * from "./artifact-dao.js";
 export * from "./audit-repo.js";
 export * from "./blobs.js";

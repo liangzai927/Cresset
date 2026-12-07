@@ -37,9 +37,9 @@ export const EMPLOYEE_TRANSITIONS: Readonly<Record<EmployeeStatus, readonly Empl
 /**
  * 工作项状态迁移表。
  *
- * `done` / `failed` / `cancelled` 是终态；重试（failed → queued）留给阶段 F
- * 的恢复流程，因为重试必须连同证据与预算流水一起处理，不能在阶段 B 先开一个
- * 会清空 `last_error` 的口子。
+ * `done` / `cancelled` 是终态；`failed → queued` 是阶段 F 的显式重试：
+ * 由运行时在一个事务里清空生命周期字段、旧过程证据与旧 pending 审批，
+ * 预算流水保留并跨尝试累计。
  */
 export const WORK_ITEM_TRANSITIONS: Readonly<Record<WorkItemState, readonly WorkItemState[]>> = {
   draft: ["queued"],
@@ -48,7 +48,7 @@ export const WORK_ITEM_TRANSITIONS: Readonly<Record<WorkItemState, readonly Work
   verifying: ["done", "failed"],
   needs_approval: ["running", "failed", "cancelled"],
   done: [],
-  failed: [],
+  failed: ["queued"],
   cancelled: [],
 };
 

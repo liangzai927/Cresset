@@ -637,6 +637,21 @@ const VerificationViewSchema = z
   })
   .strict();
 
+/** 审批视图；等待写文件审批时 UI 用 action/risk 解释风险 */
+export const ApprovalViewSchema = z
+  .object({
+    id: z.string(),
+    workItemId: z.string(),
+    action: z.string(),
+    risk: z.enum(["low", "medium", "high"]),
+    status: z.enum(["pending", "approved", "rejected", "expired"]),
+    requestedAt: z.number().int(),
+    resolvedAt: z.number().int().nullable(),
+    resolvedBy: z.string().nullable(),
+  })
+  .strict();
+export type ApprovalView = z.infer<typeof ApprovalViewSchema>;
+
 /** 任务详情：任务 + 过程证据 + 预算，UI 不直接读数据库 */
 export const WorkItemDetailViewSchema = z
   .object({
@@ -645,6 +660,7 @@ export const WorkItemDetailViewSchema = z
     toolCalls: z.array(ToolCallViewSchema),
     artifacts: z.array(ArtifactViewSchema),
     verifications: z.array(VerificationViewSchema),
+    approvals: z.array(ApprovalViewSchema),
     budget: BudgetUsageViewSchema,
   })
   .strict();
@@ -821,6 +837,10 @@ export const RPC_METHODS = {
     params: z.object({ id: z.string() }).strict(),
     result: z.object({ ok: z.boolean() }).strict(),
   },
+  "workitem.retry": {
+    params: z.object({ id: z.string() }).strict(),
+    result: z.object({ ok: z.boolean(), state: WorkItemStateViewSchema }).strict(),
+  },
   "workitem.start": {
     params: z.object({ id: z.string() }).strict(),
     result: z.object({ ok: z.boolean(), state: WorkItemStateViewSchema }).strict(),
@@ -832,6 +852,15 @@ export const RPC_METHODS = {
   "budget.summary": {
     params: z.object({ workItemId: z.string() }).strict(),
     result: z.object({ usage: BudgetUsageViewSchema, warnings: z.array(z.string()) }).strict(),
+  },
+  // ── M4a 阶段 F：审批 ────────────────────────────────────────────────
+  "approval.list": {
+    params: z.object({ workItemId: z.string().optional() }).strict(),
+    result: z.object({ items: z.array(ApprovalViewSchema) }).strict(),
+  },
+  "approval.resolve": {
+    params: z.object({ id: z.string().min(1), decision: z.enum(["approved", "rejected"]) }).strict(),
+    result: ApprovalViewSchema,
   },
 } as const;
 

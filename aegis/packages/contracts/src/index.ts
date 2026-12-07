@@ -392,6 +392,29 @@ export const VerificationSchema = z
   .strict();
 export type Verification = z.infer<typeof VerificationSchema>;
 
+/** 审批风险级别；用于 UI 排序与提示，不改变工具权限 */
+export const ApprovalRiskSchema = z.enum(["low", "medium", "high"]);
+export type ApprovalRisk = z.infer<typeof ApprovalRiskSchema>;
+
+/** 审批状态；只有 pending 会被等待，其余都是终态 */
+export const ApprovalStatusSchema = z.enum(["pending", "approved", "rejected", "expired"]);
+export type ApprovalStatus = z.infer<typeof ApprovalStatusSchema>;
+
+/** 写文件等高风险动作的待审批记录 */
+export const ApprovalSchema = z
+  .object({
+    id: z.string().min(1),
+    workItemId: z.string().min(1),
+    action: z.string().min(1).max(500),
+    risk: ApprovalRiskSchema,
+    status: ApprovalStatusSchema,
+    requestedAt: z.number().int().nonnegative(),
+    resolvedAt: z.number().int().nonnegative().nullable().default(null),
+    resolvedBy: z.string().max(100).nullable().default(null),
+  })
+  .strict();
+export type Approval = z.infer<typeof ApprovalSchema>;
+
 /** 预算流水类型：token、金额、时长、工具调用次数 */
 export const BudgetLedgerKindSchema = z.enum(["token", "cost", "duration", "tool_call"]);
 export type BudgetLedgerKind = z.infer<typeof BudgetLedgerKindSchema>;

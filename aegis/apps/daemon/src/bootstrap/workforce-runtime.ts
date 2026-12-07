@@ -11,13 +11,30 @@
  * CAS 兜底。
  */
 import { randomUUID } from "node:crypto";
-import type { Artifact, Employee, Role, ToolCall, Verification, WorkItem, WorkStep } from "@aegis/contracts";
+import type {
+  Approval,
+  Artifact,
+  Employee,
+  Role,
+  ToolCall,
+  Verification,
+  WorkItem,
+  WorkStep,
+} from "@aegis/contracts";
 import type { Db } from "@aegis/storage";
-import { ArtifactDao, BudgetLedgerDao, ToolCallDao, VerificationDao, WorkStepDao } from "@aegis/storage";
+import {
+  ApprovalDao,
+  ArtifactDao,
+  BudgetLedgerDao,
+  ToolCallDao,
+  VerificationDao,
+  WorkStepDao,
+} from "@aegis/storage";
+import { ApprovalService } from "./approval-service.js";
 import type { BudgetDimensionState } from "./budget-service.js";
 import { BudgetService, type BudgetUsage } from "./budget-service.js";
 import { ExecutionLoop, type ExecutionResult, type Planner, type PlannerContext } from "./execution-loop.js";
-import type { ToolCommand } from "./tool-broker.js";
+import type { ToolApprovalRequest, ToolCommand } from "./tool-broker.js";
 import { ToolBroker } from "./tool-broker.js";
 import { VerificationService } from "./verification-service.js";
 import { WorkforceService } from "./workforce-service.js";
@@ -47,6 +64,7 @@ export interface WorkItemDetail {
   toolCalls: ToolCall[];
   artifacts: Artifact[];
   verifications: Verification[];
+  approvals: Approval[];
   budget: BudgetUsage;
 }
 
@@ -95,20 +113,28 @@ export interface StartWorkItemResult {
   state: WorkItem["state"];
 }
 
-/** 阶段 E 员工层运行时 */
+/** 正在执行的任务句柄；AbortController 用于运行中取消 */
+interface RunningExecution {
+  promise: Promise<void>;
+  controller: AbortController;
+}
+
+/** M4a 员工层运行时（阶段 E 装配，阶段 F 增加审批/取消/重试/恢复） */
 export class WorkforceRuntime {
   readonly workforce: WorkforceService;
   readonly workspace: WorkspaceService;
   readonly budget: BudgetService;
   readonly execution: ExecutionLoop;
+  readonly approvals: ApprovalService;
   readonly #db: Db;
   readonly #now: () => number;
   readonly #workSteps: WorkStepDao;
   readonly #toolCalls: ToolCallDao;
   readonly #artifacts: ArtifactDao;
   readonly #verifications: VerificationDao;
+  readonly #approvalDao: ApprovalDao;
   readonly #log: (event: string, detail?: Record<string, unknown>) => void;
-  readonly #running = new Map<string, Promise<void>>();
+  readonly #running = new Map<string, RunningExecution>();
   readonly #listeners = new Set<(event: WorkforceChanged) => void>();
 
   constructor(options: WorkforceRuntimeOptions) {
@@ -121,6 +147,8 @@ export class WorkforceRuntime {
     this.#workSteps = new WorkStepDao(options.db, options.now);
     this.#toolCalls = new ToolCallDao(options.db, options.now);
     this.#artifacts = new ArtifactDao(options.db, options.now);
+    this.#approvalDao = new ApprovalDao(options.db, options.now);
+    this.approvals = new ApprovalService({ approvals: this.#approvalDao });
     this.budget = new BudgetService(new BudgetLedgerDao(options.db, options.now));
     this.execution = new ExecutionLoop({
       workforce: this.workforce,
@@ -240,17 +268,94 @@ export class WorkforceRuntime {
       toolCalls: this.#toolCalls.listByWorkItem(id),
       artifacts: this.#artifacts.listByWorkItem(id),
       verifications: this.#verifications.listByWorkItem(id),
+      approvals: this.approvals.listByWorkItem(id),
       budget: this.budget.usage(id),
     };
   }
 
   cancelWorkItem(id: string): WorkItem {
-    if (this.#running.has(id)) {
-      throw new Error("运行中的任务暂不支持取消（阶段 F 接执行器中断）");
-    }
+    const running = this.#running.get(id);
     const item = this.workforce.cancelWorkItem(id);
+    // 先落库取消，再中断执行器；执行器在下一个检查点看到 cancelled 后
+    // 返回 cancelled，不会把任务改写成 failed。
+    if (running) running.controller.abort();
+    // 等待审批中的任务取消后，唤醒 waiter 并让它按 denied 收口。
+    this.approvals.expireForWorkItem(id);
     this.#emit({ employeeId: item.employeeId, workItemId: id, reason: "workitem" });
     return item;
+  }
+
+  /**
+   * 失败任务重试：failed → queued。
+   *
+   * 清理旧步骤/工具调用/验证与旧 pending 审批必须和状态迁移同事务，
+   * 因此通过 `WorkforceService.retryWorkItem` 的回调执行；预算流水与产物保留。
+   */
+  retryWorkItem(id: string): WorkItem {
+    if (this.#running.has(id)) throw new Error("任务正在运行，不能重试");
+    const updated = this.workforce.retryWorkItem(id, () => {
+      this.#workSteps.deleteByWorkItem(id);
+      this.#toolCalls.deleteByWorkItem(id);
+      this.#verifications.deleteByWorkItem(id);
+      this.approvals.expireForWorkItem(id);
+    });
+    this.#emit({ employeeId: updated.employeeId, workItemId: id, reason: "workitem" });
+    return updated;
+  }
+
+  /**
+   * 启动时恢复中断态。
+   *
+   * running/verifying 的任务在进程重启后已没有执行器；needs_approval 也没有
+   * 内存 waiter，继续等待只会永远卡住。统一标记为 failed 并让用户重试；
+   * 任务已产生的预算与产物保留。
+   */
+  recoverInterrupted(): number {
+    let recovered = 0;
+    for (const state of ["running", "verifying", "needs_approval"] as const) {
+      const items = this.workforce.listWorkItems({ state, limit: 500 });
+      for (const item of items) {
+        try {
+          this.approvals.expireForWorkItem(item.id);
+          this.workforce.failWorkItem(item.id, `daemon 重启：任务在 ${state} 状态中断，已标记失败，请重试`);
+          recovered += 1;
+        } catch (err) {
+          this.#log("workforce.recovery_failed", {
+            workItemId: item.id,
+            state,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+    if (recovered > 0) this.#log("workforce.recovered", { count: recovered });
+    return recovered;
+  }
+
+  /** 审批列表；不传 workItemId 时返回全局 pending */
+  listApprovals(workItemId?: string): Approval[] {
+    return workItemId ? this.approvals.listByWorkItem(workItemId) : this.approvals.listPending();
+  }
+
+  /**
+   * 决议审批。
+   *
+   * 批准前再检查一次员工状态：员工在等待期间被暂停时，先拒绝决议，
+   * 避免“审批已通过、任务却无法恢复”的中间态。
+   */
+  resolveApproval(id: string, decision: "approved" | "rejected"): Approval {
+    const current = this.approvals.get(id);
+    if (!current) throw new Error(`审批不存在：${id}`);
+    if (decision === "approved") {
+      const item = this.workforce.getWorkItem(current.workItemId);
+      const employee = item ? this.workforce.getEmployee(item.employeeId) : null;
+      if (item?.state === "needs_approval" && employee?.status !== "idle") {
+        throw new Error("员工已暂停，请先恢复员工再批准");
+      }
+    }
+    const approval = this.approvals.resolve(id, decision, "user");
+    this.#emit({ employeeId: null, workItemId: approval.workItemId, reason: "workitem" });
+    return approval;
   }
 
   /**
@@ -271,8 +376,9 @@ export class WorkforceRuntime {
     }
 
     this.#emit({ employeeId: queued.employeeId, workItemId: id, reason: "workitem" });
-    const tracked = this.#run(id, queued.employeeId);
-    this.#running.set(id, tracked);
+    const controller = new AbortController();
+    const tracked = this.#run(id, queued.employeeId, controller.signal);
+    this.#running.set(id, { promise: tracked, controller });
     return { ok: true, state: this.workforce.getWorkItem(id)?.state ?? "queued" };
   }
 
@@ -295,11 +401,13 @@ export class WorkforceRuntime {
 
   // ── 内部 ──────────────────────────────────────────────────────────────
 
-  #run(id: string, employeeId: string): Promise<void> {
+  #run(id: string, employeeId: string, signal: AbortSignal): Promise<void> {
     return (async () => {
       try {
-        const result: ExecutionResult = await this.execution.run(id);
-        if (result.status === "failed") {
+        const result: ExecutionResult = await this.execution.run(id, signal);
+        if (result.status === "cancelled") {
+          this.#log("workforce.execution_cancelled", { workItemId: id });
+        } else if (result.status === "failed") {
           this.#log("workforce.execution_failed", { workItemId: id, error: result.error ?? "" });
         }
       } catch (err) {
@@ -328,7 +436,44 @@ export class WorkforceRuntime {
       allowedTools: context.allowedTools,
       commands: WORKSPACE_COMMANDS,
       now: this.#now,
+      approval: (request) => this.#requestApproval(context.workItem.id, request),
     });
+  }
+
+  /**
+   * 工具审批回调：持久化 pending → 挂起任务并释放员工 → 等待 IPC 决议。
+   *
+   * 批准后恢复员工与任务，工具继续执行；拒绝/过期返回 false，由 ToolBroker
+   * 返回 denied，执行循环把任务落到 failed。审批请求不携带文件正文，
+   * 只带工作区相对路径。
+   */
+  async #requestApproval(workItemId: string, request: ToolApprovalRequest): Promise<boolean> {
+    const action = `写入 ${request.path}`;
+    const approval = this.approvals.request({ workItemId, action, risk: "medium" });
+    try {
+      this.workforce.pauseForApproval(workItemId, `等待审批：${action}`);
+    } catch (err) {
+      // 任务已被取消/完成时不能留下永久 pending。
+      this.approvals.expireForWorkItem(workItemId);
+      throw err;
+    }
+    this.#emit({ employeeId: null, workItemId, reason: "workitem" });
+
+    const status = await this.approvals.wait(approval.id);
+    if (status === "approved") {
+      try {
+        this.workforce.resumeForApproval(workItemId);
+        this.#emit({ employeeId: null, workItemId, reason: "workitem" });
+        return true;
+      } catch (err) {
+        this.#log("workforce.approval_resume_failed", {
+          workItemId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return false;
+      }
+    }
+    return false;
   }
 
   #verificationFor(context: PlannerContext): VerificationService {

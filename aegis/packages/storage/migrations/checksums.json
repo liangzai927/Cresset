@@ -42,6 +42,12 @@
       "name": "execution_and_evidence",
       "file": "0007_execution_and_evidence.sql",
       "checksum": "60437433c89197df6451d0e0a0ca5c9b2c6c09880c90b60660e744bdf88d5ee1"
+    },
+    {
+      "id": 8,
+      "name": "approval",
+      "file": "0008_approval.sql",
+      "checksum": "1b63e50ea4e862db60a6ad20568be3c57ef2d45afc3f9ccd87f285e15308984b"
     }
   ]
 }

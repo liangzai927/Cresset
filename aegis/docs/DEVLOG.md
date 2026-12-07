@@ -20,13 +20,13 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 阶段 | **M4a 进行中**：阶段 A（员工层三表）、B（WorkforceService / 状态机）、C（工作区 / 工具代理）、D（ExecutionLoop / 验证 / 预算）与 E（员工层 IPC / 员工页）完成；阶段 F 待做 |
+| 阶段 | **M4a 实现完成**：阶段 A（员工层三表）→ B（WorkforceService / 状态机）→ C（工作区 / 工具代理）→ D（ExecutionLoop / 验证 / 预算）→ E（员工层 IPC / 员工页）→ F（审批 / 恢复 / 重试）全部落地；真实双岗位验收演示待执行，之后进入 M4b |
 | 版本 | daemon `0.2.0-r2` ／ 桌面 `0.3.0-r3` |
-| 校验 | `pnpm verify` 全绿（555 通过 / 9 跳过，49 个测试文件）；`pnpm verify:desktop` 11/11（2026-12-06，DSH 沙箱下需 `AEGIS_E2E_NO_SANDBOX=1`） |
+| 校验 | `pnpm verify` 全绿（562 通过 / 9 跳过，49 个测试文件）；`pnpm verify:desktop` 11/11（2026-12-07，DSH 沙箱下需 `AEGIS_E2E_NO_SANDBOX=1`） |
 | 启动 | `pnpm dev`（智能增量构建后启动；打包产物为 `dist/Aegis.app`） |
 | 数据目录 | `~/Library/Application Support/Aegis`（含 `desktop.log`） |
-| 已实现 | 提醒创建/重复规则/到点投递/补偿/免打扰/历史/托盘/自启/首次向导/崩溃自恢复/启动看门狗/打包（ad-hoc）/备份导出；M4a 员工层三表、状态机、工作区 realpath 隔离、ToolBroker、ExecutionLoop、DoD 验证、预算账本、员工层 IPC 与桌面员工页 |
-| **未实现** | 系统通知（macOS 拒绝未签名应用，用窗口提醒兜底）、正式签名/公证/DMG、监测器(M2)、LLM+知识库(M3)、M4a 阶段 F（审批/恢复/验收） |
+| 已实现 | 提醒创建/重复规则/到点投递/补偿/免打扰/历史/托盘/自启/首次向导/崩溃自恢复/启动看门狗/打包（ad-hoc）/备份导出；M4a 员工层三表、状态机、工作区 realpath 隔离、ToolBroker、ExecutionLoop、DoD 验证、预算账本、员工层 IPC 与桌面员工页、持久化审批、启动恢复与失败重试 |
+| **未实现** | 系统通知（macOS 拒绝未签名应用，用窗口提醒兜底）、正式签名/公证/DMG、M4b（完整 RAG + 上下文压缩）、M5（团队协作） |
 | 已知坑 | 见 README 的 F1–F27 与 C-1–C-11 |
 
 ### 接手时先看这三处
@@ -59,6 +59,58 @@
 ---
 
 ## 记录（新的在最上面）
+
+### 2026-12-07 · M4a 阶段 F：审批、启动恢复与失败重试
+**里程碑**：M4a（实现完成；真实双岗位验收待执行）
+**改了什么**：
+- 新增迁移 `packages/storage/migrations/0008_approval.sql`：`approval` 表 + 部分唯一索引
+  `uq_approval_pending(work_item_id, action) WHERE status='pending'`，状态
+  `pending/approved/rejected/expired`；`checksums.json` 与 `migrations.generated.ts` 已重生成。
+- 新增 `packages/storage/src/approval-dao.ts`：`create` 复用 pending、`resolve` 用
+  `WHERE status='pending'` 条件更新、`expirePendingForWorkItem`、`listPending`；
+  审批只存动作描述，不复制文件正文。
+- 新增 `apps/daemon/src/bootstrap/approval-service.ts`：`wait` 先注册 waiter 再二次读库，
+  解决“决议早于挂起”的竞态；`resolve` / `expireForWorkItem` 唤醒等待者。
+- `WorkforceRuntime`：
+  - 写文件前创建审批、`pauseForApproval` 让员工回 idle、等待决议；
+  - 批准后 `resumeForApproval` 继续工具调用，拒绝则工具返回 denied、任务落 failed；
+  - 运行中取消先落库 `cancelled`，再 `AbortController.abort()` 并过期审批；
+  - 失败重试先显式检查状态，再在同一事务清空 work_step/tool_call/verification
+    并过期旧审批，预算流水保留、跨尝试累计；
+  - 启动恢复把 `running/verifying/needs_approval` 全部收口为 failed 并过期审批，
+    避免“进程重启后任务永远卡在运行中”。
+- `ExecutionLoop.run(id, signal?)`：在规划前、每步前、工具返回后、验证前检查取消；
+  已取消的任务不会被 catch 改写成 failed。
+- IPC：`WorkItemDetailView` 带 `approvals`，新增 `workitem.retry`、`approval.list`、
+  `approval.resolve`；桌面端任务卡片支持失败重试，详情页可批准/拒绝，运行中/待审批可取消。
+- 测试：`workforce-runtime.test.ts` 扩到 12 例，覆盖批准后写文件、拒绝、运行中取消、
+  等待中取消、重试清证据、启动恢复、审批早于 wait 的竞态；`workforce-service.test.ts`
+  验证 failed 只能走显式 retry。
+**为什么**：
+- 审批等待只放进程内 Promise，数据库只存状态：执行线程不能跨进程恢复，持久化 waiter
+  会制造“看起来能继续、其实没有执行器”的假象；崩溃后统一收口为 failed 更诚实；
+- 重试清空旧过程证据但保留预算流水：旧证据属于失败尝试，保留会让详情页把两次尝试混在
+  一起；预算必须跨尝试累计，否则重试可以无限绕过上限；
+- 取消只保证执行器在步骤边界收敛，不承诺杀死已启动的命令子进程；要强杀需要把
+  AbortSignal 接进 `runProcess`，留给后续阶段（当前 UI 明确提示“阶段 F 接执行器中断”）；
+- 批准前要求员工仍为 idle：若用户已暂停员工，批准不应把员工强行拉回 running；
+- `queueWorkItem` 仍只接受 draft。状态表允许 `failed→queued` 是给显式重试的，若入队
+  函数也走同一张表，会让“失败任务直接入队”绕过重试语义；测试抓到了这个真实缺陷。
+**验证**：
+- `pnpm verify` 全绿：49 个测试文件，562 通过 / 9 跳过；
+- `pnpm comments` 通过：152 个源文件、34804 行，注释占比 14.7%；
+- `AEGIS_E2E_NO_SANDBOX=1 node tools/verify-desktop.mjs` 11/11 通过；
+- 新增 7 个阶段 F 测试，关键断言：批准后 note.txt 内容为 `hello`、拒绝后任务 failed 且
+  last_error 可见、取消后执行器收敛为 cancelled、重试后旧证据为 0、启动恢复后三个中断
+  任务全部 failed、审批先决议后 wait 立即返回。
+**踩到的坑**：
+- 状态表把 `failed→queued` 打开后，`queueWorkItem` 也接受了 failed；测试“终态不能回退”
+  失败才发现，已给 `queueWorkItem` 加显式 draft 检查，并保留 `retryWorkItem` 单独入口；
+- 恢复测试第二次调用建岗位/员工辅助函数时撞了 role.name 唯一约束；改为复用第一个岗位
+  再建第二个员工，测试数据更贴近“同一岗位多员工”的真实场景。
+**留给下次**：M4a 的“2 个岗位 × 各 3 个真实任务”演示尚未执行，需配置模型与真实任务目标；
+不能把自动测试当作该验收。当前取消不杀子进程、审批等待不跨进程、超预算续跑未实现，
+这三条边界已写进设计文档与 DEVLOG。
 
 ### 2026-12-06 · M4a 阶段 E：员工层 IPC 与员工页
 **里程碑**：M4a

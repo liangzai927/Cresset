@@ -2433,7 +2433,25 @@ function renderWorkforce() {
         }
       });
       actions.appendChild(start);
+    }
 
+    if (item.state === "failed") {
+      const retry = el("button", "btn btn-primary", "重试");
+      retry.addEventListener("click", async () => {
+        retry.disabled = true;
+        try {
+          await window.aegis.retryWorkItem(item.id);
+          showToast("任务已重新入队");
+          await loadWorkforce();
+        } catch (err) {
+          showBanner(`重试失败：${err.message}`, "warn");
+          retry.disabled = false;
+        }
+      });
+      actions.appendChild(retry);
+    }
+
+    if (["draft", "queued", "running", "needs_approval"].includes(item.state)) {
       const cancel = el("button", "btn btn-ghost", "取消");
       cancel.addEventListener("click", async () => {
         cancel.disabled = true;
@@ -2535,6 +2553,52 @@ async function openWorkforceDetail(id) {
         const row = el("div", "hint");
         row.textContent = `${v.command} · ${v.status} · exit=${v.exitCode ?? "-"}`;
         if (v.outputExcerpt) row.appendChild(el("pre", "", v.outputExcerpt));
+        return row;
+      }),
+    );
+
+    // 审批卡片：pending 时给出批准/拒绝；历史决议保留可见，失败必须能解释。
+    section(
+      `审批（${detail.approvals.length}）`,
+      detail.approvals.map((approval) => {
+        const row = el("div", "wf-approval");
+        const text = el("div", "hint");
+        text.textContent = `${approval.action} · ${approval.status}${
+          approval.resolvedBy ? ` · ${approval.resolvedBy}` : ""
+        }`;
+        row.appendChild(text);
+        if (approval.status === "pending") {
+          const approve = el("button", "btn btn-primary", "批准");
+          approve.addEventListener("click", async () => {
+            approve.disabled = true;
+            try {
+              await window.aegis.resolveApproval(approval.id, "approved");
+              showToast("已批准，任务继续执行");
+              await openWorkforceDetail(id);
+              await loadWorkforce();
+            } catch (err) {
+              showBanner(`批准失败：${err.message}`, "warn");
+              approve.disabled = false;
+            }
+          });
+          const reject = el("button", "btn btn-ghost", "拒绝");
+          reject.addEventListener("click", async () => {
+            reject.disabled = true;
+            try {
+              await window.aegis.resolveApproval(approval.id, "rejected");
+              showToast("已拒绝");
+              await openWorkforceDetail(id);
+              await loadWorkforce();
+            } catch (err) {
+              showBanner(`拒绝失败：${err.message}`, "warn");
+              reject.disabled = false;
+            }
+          });
+          const actions = el("div", "task-actions");
+          actions.appendChild(approve);
+          actions.appendChild(reject);
+          row.appendChild(actions);
+        }
         return row;
       }),
     );

@@ -211,7 +211,12 @@ M4a 只允许**一个员工实例同时运行一个任务**；全局并发默认
 | risk | low / medium / high |
 | status | pending / approved / rejected / expired |
 | requested_at / resolved_at | 时间 |
-| resolved_by | user |
+| resolved_by | user / system |
+
+> **阶段 F 实现（2026-12-07）**：`0008_approval.sql` 建表，`resolved_at` / `resolved_by`
+> 可空；同一 `(work_item_id, action)` 只允许一个 `pending`（部分唯一索引）。
+> 审批只存动作描述（如 `写入 a.txt`），不复制文件正文。等待者只存在于当前进程，
+> 决议与状态落库；进程重启后由启动恢复把中断任务收口，不假装还能继续执行。
 
 ---
 
@@ -243,6 +248,10 @@ queued/running → cancelled
 >   再走 `idle → error`。
 > - `failed → queued` 的重试留给阶段 F，避免阶段 B 提前开一个会清空
 >   `last_error`、丢失失败证据的口子。
+>
+> 阶段 F 实现（2026-12-07）：`failed → queued` 只由 `retryWorkItem` 使用，
+> 普通 `queueWorkItem` 仍只接受 `draft`；`needs_approval → cancelled` 用于等待中取消；
+> 审批拒绝统一落 `failed`，并写 `last_error`。
 
 ### 6.2 employee
 
@@ -379,6 +388,12 @@ M4a 不实现容器；进程/目录隔离 + 工具白名单。
 > （只存参数哈希）与 `artifact`；写文件需要审批而审批链路尚未接通时，任务停在
 > `needs_approval`，不默认放行。阶段 D 不做重试与交付摘要生成：失败直接 `failed`，
 > 重试/恢复/摘要分别留给阶段 F 与阶段 E。
+>
+> **阶段 F 实现（2026-12-07）**：`run(id, signal?)` 接受取消信号，在规划前、每步前、
+> 工具返回后、验证前检查；已取消的任务收敛为 `cancelled`，不会被 catch 改写成
+> `failed`。写文件工具在真正执行前创建审批并暂停任务；批准后恢复执行，拒绝则工具
+> 返回 denied、任务 `failed`。取消只保证执行器在步骤边界停止，不承诺杀死已启动的
+> 命令子进程（这是当前阶段明确边界）。
 
 ---
 
@@ -463,6 +478,10 @@ budget.summary
 > `workforce.changed` 事件。`workitem.retry` 与 `approval.*` 留给阶段 F；阶段 E 不提供
 > 运行中取消（执行器中断属于阶段 F）。契约包用 zod 4，而 `@aegis/contracts` 用 zod 3，
 > 因此视图 schema 在 `ipc-contract` 内重写，避免跨版本 `_zod` 不兼容。
+>
+> **阶段 F 实现（2026-12-07）**：补齐 `workitem.retry`、`approval.list`、
+> `approval.resolve`；`workitem.get` 的详情增加 `approvals`。运行中取消走
+> `workitem.cancel`，取消时同时过期 pending 审批。
 
 ---
 
@@ -486,6 +505,10 @@ budget.summary
 > **阶段 E 实现（2026-12-06）**：桌面端新增“员工”页，含岗位/员工创建、员工卡片
 > （岗位/状态/当前任务/今日消耗）、任务看板、任务详情（步骤/工具调用/验证证据/产物/预算）、
 > 暂停/恢复；任务运行通过事件与 3 秒轮询刷新。审批卡片留到阶段 F。
+>
+> **阶段 F 实现（2026-12-07）**：详情页新增审批卡片，可批准/拒绝；任务卡片在
+> `failed` 时显示“重试”，`running` / `needs_approval` 时可取消；审批决议通过
+> `workforce.changed` 与轮询同步。
 
 ---
 
@@ -517,6 +540,11 @@ budget.summary
 - 无未验证“完成”
 - 预算/审批可见
 
+> **阶段 F 说明（2026-12-07）**：自动化覆盖了审批、取消、重试、启动恢复与执行循环；
+> “2 个岗位 × 各 3 个真实任务”的演示需要已配置模型与本地任务目标，尚未执行，
+> 不能记作已验收。当前可复现证据是 `workforce-runtime.test.ts` 的 12 例集成测试与
+> `pnpm verify` 全绿。
+
 ---
 
 ## 15. 实施阶段
@@ -528,7 +556,7 @@ budget.summary
 | C | WorkspaceService / ToolBroker（✅ 2026-12-04：`workspace-service.ts` + `tool-broker.ts`，17+21 例测试；工作区 realpath 隔离、8 个工具、写文件审批回调、命令白名单/超时/输出上限） |
 | D | ExecutionLoop + 验证 + 预算（✅ 2026-12-05：`execution-loop.ts` + `verification-service.ts` + `budget-service.ts` + `0007` 五张证据表，27 例新增测试） |
 | E | IPC / UI（✅ 2026-12-06：`workforce-planner.ts` + `workforce-runtime.ts` + `workforce-methods.ts` + 桌面“员工”页，5 例运行时测试；`workitem.retry` / `approval.*` / 运行中取消留给 F） |
-| F | 审批 + 恢复 + 验收 |
+| F | 审批 + 恢复 + 验收（✅ 2026-12-07：`0008_approval.sql` + `approval-dao.ts` + `approval-service.ts`，运行时审批/取消/重试/启动恢复，7 例新增测试；真实双岗位演示待执行） |
 
 每个阶段完成即 `pnpm verify` + 提交。
 
